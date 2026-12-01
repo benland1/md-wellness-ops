@@ -30,5 +30,12 @@ function sellInfo(p, ti, disc, set) {
 }
 // Largest discount on a tier that keeps this product at or above the floor.
 const maxSafe = (p, ti, set) => { const i = sellInfo(p, ti, 0, set); return i.list > 0 ? Math.max(0, Math.floor((1 - i.floor / i.list) * 1000) / 10) : 0; };
+// Manufacturer price for a PO line: a chosen price-sheet tier ("auto" = by quantity), less an extra discount %.
+const COST_LABEL = (ci) => COST_TIERS[ci].toLocaleString("en-US") + "+";
+function poCost(p, qty, tier, disc, set) {
+  const ci = tier === "auto" || tier == null || tier === "" ? tierAt(Math.max(qty, COST_TIERS[0]), COST_TIERS) : Math.min(5, Math.max(0, Math.floor(Number(tier)) || 0));
+  const base = costs(p, set)[ci];
+  return { ci, base, unit: rc(base * (1 - (Number(disc) || 0) / 100)), proj: projected(p, ci) };
+}
 // Estimated manufacturer cost per unit for a client order line before it is on a PO.
 const estCost = (p, qty, set) => { const ci = tierAt(Math.max(qty, COST_TIERS[0]), COST_TIERS); return { unit: costs(p, set)[ci], ci, proj: projected(p, ci) }; };

@@ -1,0 +1,23 @@
+const B="http://localhost:3111"; let cookie="";
+const J=async(p,d,noauth)=>{const r=await fetch(B+p,{method:d?"POST":"GET",headers:{"content-type":"application/json",...(cookie&&!noauth?{cookie}:{})},body:d?JSON.stringify(d):undefined});const sc=r.headers.get("set-cookie");if(sc)cookie=sc.split(";")[0];return {s:r.status,j:await r.json()}};
+const ok=(c,m)=>{console.log((c?"PASS ":"FAIL ")+m); if(!c)process.exitCode=1};
+await J("/api/login",{password:"longpassword1"});
+let D=(await J("/api/state")).j; const act=async(a,p)=>{const x=await J("/api/act",{a,...p}); if(x.s!==200)console.log("  ->",x.j); else D=x.j; return x};
+ok(D.settings.poTier===2&&D.settings.poDisc===25,"defaults: 500+ tier, 25% extra");
+const apex=D.accounts.find(a=>a.company==="Apex Clinic");
+const before=(await J("/api/p/"+apex.slug+"-"+apex.code,null,true)).j.products.find(p=>p.id==="v04").p;
+// small client order: 10 units of v04 (Sema 10mg sheet 16.50/15.00/12.50)
+const o=await J("/api/p/"+apex.slug+"-"+apex.code+"/order",{items:[{pid:"v04",qty:10},{pid:"v05",qty:3}],shipTo:{line1:"1",city:"x"}},true);
+D=(await J("/api/state")).j; const so=D.orders.find(x=>x.num===o.j.num);
+ok(so.items[0].unit===before[1],"client price unchanged (10+ tier w/ account discount) "+so.items[0].unit);
+await act("order.status",{id:so.id,status:"confirmed"});
+await act("po.create",{orderIds:[so.id],tier:2,discount:25}); let p=D.pos[0];
+const l=p.lines.find(x=>x.pid==="v04"); ok(l.base===12.5&&l.unit===9.38&&l.qty===10,"10 units priced at 500+ 12.50 less 25% = 9.38: "+l.unit);
+const l5=p.lines.find(x=>x.pid==="v05"); ok(l5.base===15.5&&l5.unit===11.63,"v05 500+ 15.50 -25% = 11.63: "+l5.base+" "+l5.unit);
+ok(Math.abs(p.total-(9.38*10+11.63*3))<0.001,"PO total "+p.total);
+await act("po.reprice",{id:p.id,tier:"auto",discount:0}); p=D.pos[0];
+ok(p.lines.find(x=>x.pid==="v04").unit===16.5,"re-price to quantity tiers: 16.50");
+await act("po.reprice",{id:p.id,tier:2,discount:25}); p=D.pos[0]; ok(p.lines.find(x=>x.pid==="v04").unit===9.38,"re-price back to 500+ -25%");
+const r=await act("po.create",{orderIds:[],extra:{v04:30}}); p=D.pos[0]; ok(p.tier===2&&p.discount===25&&p.lines[0].unit===9.38,"defaults applied when tier/discount omitted");
+await act("settings.save",{s:{...D.settings,poTier:"auto",poDisc:10}}); ok(D.settings.poTier==="auto"&&D.settings.poDisc===10,"settings save auto/10");
+await act("settings.save",{s:{...D.settings,poTier:"2",poDisc:25}}); ok(D.settings.poTier===2,"settings save tier 2");

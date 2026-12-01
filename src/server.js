@@ -42,11 +42,11 @@ let S;
 function seed() {
   const cat = JSON.parse(new TextDecoder().decode(gunzip(ASSETS.catalog)));
   return {
-    v: 3, auth: null, sessions: {}, ctr: { so: 1000, po: 2000 },
+    v: 4, auth: null, sessions: {}, ctr: { so: 1000, po: 2000 },
     settings: {
       company: { name: "MD Wellness", email: "support@mdwellness.com", phone: "", line1: "2278 Froude St", line2: "", city: "San Diego", state: "CA", zip: "92107", country: "USA", site: "mdwellness.com" },
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
-      terms: 0, publicLink: true, publicToken: tok(), base: "", webhook: "", moq: 25,
+      terms: 0, publicLink: true, publicToken: tok(), base: "", poTier: 2, poDisc: 25, webhook: "", moq: 25,
       invoiceNote: "All products are sold for research purposes only. Pricing valid for 30 days.",
       floor: PRICING_DEFAULTS.floor, proj: PRICING_DEFAULTS.proj, packCost: JSON.parse(JSON.stringify(PACK_COST0)),
     },
@@ -73,6 +73,11 @@ function migrate() {
     S.pos.forEach((p) => { if (!p.code) p.code = code(); });
     if (S.settings.base == null) S.settings.base = "";
     S.v = 3; save(); console.log("Migrated data to v3 (client-specific link names)");
+  }
+  if (S.v < 4) {
+    if (S.settings.poTier == null) S.settings.poTier = 2;
+    if (S.settings.poDisc == null) S.settings.poDisc = 25;
+    S.v = 4; save(); console.log("Migrated data to v4 (PO price tier + manufacturer discount defaults)");
   }
 }
 let lastBackup = "";
@@ -176,6 +181,12 @@ function syncLots(p) {
     it.lots = l && l.lot ? [{ lot: l.lot, exp: l.exp || "", po: p.num }] : [];
   }));
 }
+const tierArg = (v, d) => (v === "auto" ? "auto" : v != null && v !== "" && Number.isFinite(Number(v)) ? Math.min(5, Math.max(0, Math.floor(Number(v)))) : d);
+const tierName = (t) => (t === "auto" ? "quantity-based tiers" : COST_LABEL(t) + " pricing");
+function priceLines(p) {
+  p.lines.forEach((l) => { const pr = prod(l.pid); if (!pr) return; const c = poCost(pr, l.qty, p.tier, p.discount, S.settings); l.base = c.base; l.unit = c.unit; l.proj = c.proj; l.ci = c.ci; });
+  poTotals(p);
+}
 function createPO(body) {
   const ids = Array.isArray(body.orderIds) ? body.orderIds : [];
   const os = ids.map(order).filter((o) => o && !o.poId && o.status !== "cancelled");
@@ -185,17 +196,19 @@ function createPO(body) {
   Object.keys(extra).forEach((pid) => { if (prod(pid) && num(extra[pid]) > 0 && !need[pid]) need[pid] = 0; });
   const pids = Object.keys(need);
   if (!pids.length) throw new E("Select at least one order or add stock quantities.");
-  const disc = num(body.discount, 0, 100);
+  const disc = body.discount == null || body.discount === "" ? num(S.settings.poDisc, 0, 100) : num(body.discount, 0, 100);
+  const tier = tierArg(body.tier, S.settings.poTier);
   const p = {
-    id: rid(), num: "PO-" + ++S.ctr.po, token: tok(), code: code(), status: "draft", created: now(), ts: { draft: now() }, discount: disc,
+    id: rid(), num: "PO-" + ++S.ctr.po, token: tok(), code: code(), status: "draft", created: now(), ts: { draft: now() }, discount: disc, tier,
     lines: pids.map((pid) => {
       const pr = prod(pid), x = Math.floor(num(extra[pid], 0, 1e6)), qty = need[pid] + x;
-      return { pid, n: pr.n, f: pr.f, need: need[pid], extra: x, qty, unit: r2(costFor(pr, qty) * (1 - disc / 100)), proj: projected(pr, tierAt(qty, COST_TIERS)), lot: "", exp: "" };
+      return { pid, n: pr.n, f: pr.f, need: need[pid], extra: x, qty, unit: 0, lot: "", exp: "" };
     }).filter((l) => l.qty > 0),
     notes: str(body.notes, 2000) || S.settings.mfr.notes, shipping: 0, pay: [], expected: "", carrier: "", tracking: "",
     terms: S.settings.mfr.terms, shipTo: { ...S.settings.company }, ev: [], ack: null,
   };
-  poTotals(p);
+  priceLines(p);
+  ev(p, `Priced at ${tierName(tier)}${disc ? " less " + disc + "%" : ""}`);
   ev(p, `Purchase order created from ${os.length} client order${os.length === 1 ? "" : "s"}`);
   os.forEach((o) => { o.poId = p.id; ev(o, `Added to manufacturer ${p.num}`); });
   S.pos.unshift(p);
@@ -271,6 +284,12 @@ const ACT = {
     });
     poTotals(p); syncLots(p);
   },
+  "po.reprice"(b) {
+    const p = po(b.id); if (!p) throw new E("PO not found.");
+    if (["received", "cancelled"].includes(p.status)) throw new E("This PO is " + p.status + " and can't be re-priced.");
+    p.tier = tierArg(b.tier, p.tier ?? S.settings.poTier); p.discount = num(b.discount, 0, 100);
+    priceLines(p); ev(p, `Re-priced at ${tierName(p.tier)}${p.discount ? " less " + p.discount + "%" : ""}`);
+  },
   "po.status"(b) { const p = po(b.id); if (!p) throw new E("PO not found."); if (![...P_FLOW, "cancelled"].includes(b.status)) throw new E("Unknown status."); setPoStatus(p, b.status); },
   "po.pay"(b) { const p = po(b.id); if (!p) throw new E("PO not found."); addPay(p, b); poTotals(p); },
   "po.unpay"(b) { const p = po(b.id); if (p) { p.pay = p.pay.filter((x) => x.id !== b.payId); ev(p, "Payment removed"); poTotals(p); } },
@@ -297,6 +316,8 @@ const ACT = {
     if ("floor" in x) s.floor = num(x.floor, 0, 60);
     if ("proj" in x) s.proj = num(x.proj, 0, 15);
     if (x.packCost) Object.keys(PACK_COST0).forEach((k) => { s.packCost[k] = { per: r2(num(x.packCost[k]?.per, 0, 1e4)), setup: r2(num(x.packCost[k]?.setup, 0, 1e6)) }; });
+    if ("poTier" in x) s.poTier = tierArg(x.poTier, s.poTier ?? 2);
+    if ("poDisc" in x) s.poDisc = num(x.poDisc, 0, 100);
     if ("base" in x) { const bse = str(x.base, 200).replace(/\/+$/, ""); s.base = /^https:\/\/[\w.-]+$/.test(bse) ? bse : ""; }
     s.webhook = /^https:\/\//.test(str(x.webhook, 500)) ? str(x.webhook, 500) : ""; s.invoiceNote = str(x.invoiceNote, 2000);
   },
