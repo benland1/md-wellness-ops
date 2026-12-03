@@ -1,0 +1,16 @@
+import { chromium } from "/opt/npm-tools/node_modules/playwright/index.mjs";
+const B="http://localhost:3111"; const b=await chromium.launch(); const ctx=await b.newContext({viewport:{width:1440,height:1000}}); const pg=await ctx.newPage();
+const errs=[]; pg.on("pageerror",e=>errs.push("PAGEERR "+e.message)); pg.on("dialog",d=>{errs.push("DIALOG "+d.message());d.dismiss()});
+await pg.goto(B+"/wholesale"); await pg.waitForSelector(".prow");
+await pg.fill("#pq","BPC-157"); await pg.waitForTimeout(200);
+await pg.click('[data-a="inv"][data-id="sv23"]'); await pg.waitForTimeout(300);
+await pg.fill('[data-qty="v23"]',"2000"); await pg.keyboard.press("Tab"); await pg.waitForTimeout(300);
+await pg.screenshot({path:"/tmp/x_shop.png"});
+await pg.click('[data-a="tab"][data-v="inv"]'); await pg.waitForTimeout(300); await pg.screenshot({path:"/tmp/x_inv.png"});
+await pg.click('.ihead:has-text("Melanotan")'); await pg.waitForTimeout(300); await pg.screenshot({path:"/tmp/x_inv_open.png"});
+await pg.setViewportSize({width:390,height:844}); await pg.waitForTimeout(200); await pg.screenshot({path:"/tmp/x_mobile.png"});
+const a=await b.newPage(); a.on("pageerror",e=>errs.push("ADMIN "+e.message));
+await a.setViewportSize({width:1440,height:1000}); await a.goto(B+"/admin"); await a.fill("#au-pw","longpassword1"); await a.click("button[type=submit]"); await a.waitForSelector(".board");
+await a.click('.side [data-v="settings"]'); await a.waitForTimeout(300); await a.evaluate(()=>document.querySelector(".invcard").scrollIntoView()); await a.screenshot({path:"/tmp/x_settings.png"});
+await a.click('.side [data-v="catalog"]'); await a.waitForTimeout(300); await a.screenshot({path:"/tmp/x_catalog.png"});
+console.log(errs.join("\n")||"no page errors"); await b.close();

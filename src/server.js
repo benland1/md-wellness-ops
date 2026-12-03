@@ -9,6 +9,8 @@ const DURABLE = !!(Bun.env.DATA_DIR || VOL);
 const SETUP_CODE = Bun.env.SETUP_CODE || "";
 const FILE = DIR + "/db.json";
 /*__PRICING__*/
+/*__INVENTORY__*/
+const DEFAULT_INV_URL = "https://protixa.netlify.app/.netlify/functions/inventory";
 const TIERS = SELL_TIERS;
 const PACK_COST0 = { mdwellness: { per: 0, setup: 0 }, clientlabel: { per: 0, setup: 0 }, custombottle: { per: 0, setup: 0 } };
 const O_FLOW = ["new", "confirmed", "ordered", "received", "shipped", "delivered"];
@@ -42,11 +44,11 @@ let S;
 function seed() {
   const cat = JSON.parse(new TextDecoder().decode(gunzip(ASSETS.catalog)));
   return {
-    v: 4, auth: null, sessions: {}, ctr: { so: 1000, po: 2000 },
+    v: 5, auth: null, sessions: {}, ctr: { so: 1000, po: 2000 },
     settings: {
       company: { name: "MD Wellness", email: "support@mdwellness.com", phone: "", line1: "2278 Froude St", line2: "", city: "San Diego", state: "CA", zip: "92107", country: "USA", site: "mdwellness.com" },
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
-      terms: 0, publicLink: true, publicToken: tok(), base: "", poTier: 2, poDisc: 25, webhook: "", moq: 25,
+      terms: 0, publicLink: true, publicToken: tok(), base: "", poTier: 2, poDisc: 25, invUrl: DEFAULT_INV_URL, invNote: "All in-stock products come unlabeled.", webhook: "", moq: 25,
       invoiceNote: "All products are sold for research purposes only. Pricing valid for 30 days.",
       floor: PRICING_DEFAULTS.floor, proj: PRICING_DEFAULTS.proj, packCost: JSON.parse(JSON.stringify(PACK_COST0)),
     },
@@ -79,6 +81,11 @@ function migrate() {
     if (S.settings.poDisc == null) S.settings.poDisc = 25;
     S.v = 4; save(); console.log("Migrated data to v4 (PO price tier + manufacturer discount defaults)");
   }
+  if (S.v < 5) {
+    if (S.settings.invUrl == null) S.settings.invUrl = DEFAULT_INV_URL;
+    if (S.settings.invNote == null) S.settings.invNote = "All in-stock products come unlabeled.";
+    S.v = 5; save(); console.log("Migrated data to v5 (manufacturer inventory feed)");
+  }
 }
 let lastBackup = "";
 function save() {
@@ -95,6 +102,59 @@ function save() {
     } catch {}
   }
 }
+
+// ---------- manufacturer inventory feed ----------
+// Pulls the partner's live inventory (lots, expiry, quantities, COAs, SDS, inserts, stability reports),
+// keeps the last good copy on the volume, and matches each item to catalog products.
+const INV_FILE = () => DIR + "/inventory.json";
+let INV = { at: null, fetched: null, err: null, items: [] };
+const driveId = (u) => { const m = String(u || "").match(/\/d\/([\w-]{10,})/) || String(u || "").match(/[?&]id=([\w-]{10,})/); return m ? m[1] : ""; };
+const docRef = (u, label) => { const id = driveId(u); if (id) return { l: str(label, 60), id }; const x = String(u || ""); return /^https:\/\/[^\s"'<>]+$/.test(x) ? { l: str(label, 60), u: x.slice(0, 500) } : null; };
+const docList = (a) => (Array.isArray(a) ? a : a ? [{ label: "", url: a }] : []).map((d) => (typeof d === "string" ? docRef(d, "") : docRef(d && d.url, d && d.label))).filter(Boolean).slice(0, 8);
+function cleanInv(j) {
+  if (!j || !Array.isArray(j.products)) throw new Error("Feed did not return a product list");
+  return {
+    at: str(j.updated_at, 40) || now(),
+    items: j.products.slice(0, 2000).map((p) => {
+      const it = { name: str(p.name, 80), dose: str(p.dose, 60), form: str(p.form, 30), color: str(p.color, 20), desc: str(p.desc, 60), qty: Math.max(0, Math.floor(num(p.totalQty, 0, 1e8))), sds: docList(p.sds), ins: docList(p.ins), stab: docList(p.stab),
+        lots: (Array.isArray(p.lots) ? p.lots : []).slice(0, 40).map((l) => ({ code: str(l && l.code, 40), mfg: str(l && l.mfg, 10), exp: str(l && l.exp, 10), qty: Math.max(0, Math.floor(num(l && l.qty, 0, 1e8))), coa: docRef(l && l.coa, "COA") })).filter((l) => l.code) };
+      it.k = invKeyFeed(it);
+      return it;
+    }).filter((it) => it.name),
+  };
+}
+async function syncInventory() {
+  const url = Bun.env.INV_URL || S.settings.invUrl;
+  if (!url) { INV.err = "No feed address set"; return; }
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(20000), headers: { accept: "application/json" } });
+    if (!r.ok) throw new Error("Feed answered " + r.status);
+    const t = await r.text();
+    if (t.length > 5e6) throw new Error("Feed too large");
+    const c = cleanInv(JSON.parse(t));
+    INV = { ...c, fetched: now(), err: null };
+    try { writeFileSync(INV_FILE(), JSON.stringify(INV)); } catch {}
+  } catch (e) { INV.err = String(e.message || e).slice(0, 200); INV.tried = now(); console.error("Inventory sync failed:", INV.err); }
+}
+function loadInventory() { try { if (existsSync(INV_FILE())) INV = { ...JSON.parse(readFileSync(INV_FILE(), "utf8")), err: null }; } catch {} }
+function invIndex() {
+  const byKey = {}; INV.items.forEach((it, i) => (byKey[it.k] = byKey[it.k] || []).push(i));
+  const map = {}, used = new Set();
+  S.products.forEach((p) => { const m = byKey[invKeyProd(p)]; if (m) { map[p.id] = m; m.forEach((i) => used.add(i)); } });
+  return { map, extra: INV.items.map((_, i) => i).filter((i) => !used.has(i)) };
+}
+const invVariant = (it) => ({ d: it.desc || it.form, c: it.color || "", q: it.qty, lots: it.lots });
+function invDocs(items) {
+  const seen = new Set(), uniq = (arr) => arr.filter((d) => { const k = d.id || d.u; if (seen.has(k)) return false; seen.add(k); return true; });
+  return { sds: uniq(items.flatMap((it) => it.sds)), ins: uniq(items.flatMap((it) => it.ins)), stab: uniq(items.flatMap((it) => it.stab)) };
+}
+const invFor = (items) => (items.length ? { q: items.reduce((x, it) => x + it.qty, 0), v: items.map(invVariant), d: invDocs(items) } : null);
+function findLot(pid, code) {
+  const ix = invIndex().map[pid]; if (!ix || !code) return null;
+  for (const i of ix) { const l = INV.items[i].lots.find((x) => x.code.toLowerCase() === code.toLowerCase()); if (l) return l; }
+  return null;
+}
+const expToDate = (e) => { const m = String(e || "").match(/^(\d{1,2})\/(\d{4})$/); if (!m) return ""; const d = new Date(Date.UTC(+m[2], +m[1], 0)); return d.toISOString().slice(0, 10); };
 
 // ---------- domain logic ----------
 const prod = (id) => S.products.find((p) => p.id === id);
@@ -277,7 +337,7 @@ const ACT = {
     if ("terms" in x) p.terms = Math.floor(num(x.terms, 0, 365));
     if (Array.isArray(x.lines)) x.lines.forEach((u) => {
       const l = p.lines.find((y) => y.pid === u.pid); if (!l) return;
-      if ("lot" in u) l.lot = str(u.lot, 60);
+      if ("lot" in u) { l.lot = str(u.lot, 60); const fl = findLot(l.pid, l.lot); if (fl && !("exp" in u) && !l.exp) l.exp = expToDate(fl.exp); }
       if ("exp" in u) l.exp = str(u.exp, 10);
       if (p.status === "draft" && "extra" in u) l.extra = Math.floor(num(u.extra, 0, 1e6));
       if ("unit" in u) l.unit = r2(num(u.unit, 0, 1e6));
@@ -316,6 +376,8 @@ const ACT = {
     if ("floor" in x) s.floor = num(x.floor, 0, 60);
     if ("proj" in x) s.proj = num(x.proj, 0, 15);
     if (x.packCost) Object.keys(PACK_COST0).forEach((k) => { s.packCost[k] = { per: r2(num(x.packCost[k]?.per, 0, 1e4)), setup: r2(num(x.packCost[k]?.setup, 0, 1e6)) }; });
+    if ("invUrl" in x) { const iu = str(x.invUrl, 500); s.invUrl = /^https:\/\/[^\s"'<>]+$/.test(iu) ? iu : ""; }
+    if ("invNote" in x) s.invNote = str(x.invNote, 300);
     if ("poTier" in x) s.poTier = tierArg(x.poTier, s.poTier ?? 2);
     if ("poDisc" in x) s.poDisc = num(x.poDisc, 0, 100);
     if ("base" in x) { const bse = str(x.base, 200).replace(/\/+$/, ""); s.base = /^https:\/\/[\w.-]+$/.test(bse) ? bse : ""; }
@@ -351,13 +413,20 @@ function newSession(req) {
   S.sessions[sha(t)] = Date.now() + 30 * 864e5; save();
   return { "set-cookie": `mdw_s=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}` };
 }
-const adminState = () => ({ settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
+function invAdmin() {
+  const { map, extra } = invIndex();
+  const byPid = {}; Object.keys(map).forEach((pid) => { const its = map[pid].map((i) => INV.items[i]); byPid[pid] = { q: its.reduce((x, it) => x + it.qty, 0), lots: its.flatMap((it) => it.lots.map((l) => ({ code: l.code, exp: l.exp, qty: l.qty, d: it.desc }))) }; });
+  return { at: INV.at, fetched: INV.fetched, err: INV.err, count: INV.items.length, byPid, extra: extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, desc: it.desc, qty: it.qty }; }) };
+}
+const adminState = () => ({ inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
 function portalData(a) {
-  const c = S.settings.company;
+  const c = S.settings.company, ix = invIndex();
   return {
     brand: { name: c.name, email: c.email, phone: c.phone, site: c.site }, tiers: TIERS, pack: PACK, note: S.settings.invoiceNote,
     account: a ? { name: a.name, company: a.company, email: a.email, phone: a.phone, type: a.type, discount: !!(a.discount || (a.tierDisc || []).some((v) => v)), shipTo: a.shipTo } : null,
-    products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: SELL_TIERS.map((_, i) => sellInfo(p, i, discFor(a, i), S.settings).price) })),
+    products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: SELL_TIERS.map((_, i) => sellInfo(p, i, discFor(a, i), S.settings).price), inv: invFor((ix.map[p.id] || []).map((i) => INV.items[i])) })),
+    invAt: INV.at, invNote: S.settings.invNote,
+    invExtra: ix.extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, inv: invFor([it]) }; }),
     orders: a ? S.orders.filter((o) => o.accountId === a.id).slice(0, 40).map((o) => ({ num: o.num, created: o.created, status: o.status, ts: o.ts, total: o.total, paid: o.paid, units: o.units, ref: o.ref, carrier: o.carrier, tracking: o.tracking, items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.unit, per: i.per, setup: i.setup, pkg: i.pkg, lots: i.lots })), sub: o.sub, setup: o.setup, shipping: o.shipping, adjust: o.adjust })) : [],
   };
 }
@@ -440,7 +509,7 @@ async function handle(req, srv) {
   if ((mm = path.match(/^\/api\/m\/([\w-]{6,})$/))) {
     const p = S.pos.find((x) => (x.token === mm[1] || (x.code && poKey(x) === mm[1])) && x.status !== "draft" && x.status !== "cancelled");
     if (!p) { if (limited("g" + ip, 40, 36e5)) return json({ error: "Too many attempts." }, 429); return json({ error: "This purchase order link is not active." }, 404); }
-    const view = () => ({ brand: S.settings.company, mfr: S.settings.mfr, po: { num: p.num, status: p.status, ts: p.ts, created: p.created, lines: p.lines, sub: p.sub, shipping: p.shipping, total: p.total, notes: p.notes, expected: p.expected, carrier: p.carrier, tracking: p.tracking, shipTo: p.shipTo, terms: p.terms, ack: p.ack, discount: p.discount } });
+    const view = () => ({ brand: S.settings.company, mfr: S.settings.mfr, po: { num: p.num, status: p.status, ts: p.ts, created: p.created, lines: p.lines, sub: p.sub, shipping: p.shipping, total: p.total, notes: p.notes, expected: p.expected, carrier: p.carrier, tracking: p.tracking, shipTo: p.shipTo, terms: p.terms, ack: p.ack, discount: p.discount }, lots: Object.fromEntries(p.lines.map((l) => [l.pid, invAdmin().byPid[l.pid]?.lots.filter((x) => x.qty > 0).map((x) => x.code) || []])) });
     if (m === "GET") return json(view());
     if (m === "POST") {
       if (limited("m" + ip, 40, 36e5)) return json({ error: "Too many updates. Try again later." }, 429);
@@ -448,7 +517,7 @@ async function handle(req, srv) {
       if (p.status === "received") throw new E("This order has already been received.");
       if (b.ack && !p.ack) { p.ack = { t: now(), by: str(b.by, 80) }; ev(p, `Acknowledged by manufacturer${b.by ? " (" + str(b.by, 80) + ")" : ""}`); if (p.status === "sent") setPoStatus(p, "confirmed"); }
       if (b.expected != null) p.expected = str(b.expected, 10);
-      if (Array.isArray(b.lines)) b.lines.forEach((u) => { const l = p.lines.find((y) => y.pid === u.pid); if (l) { l.lot = str(u.lot, 60); l.exp = str(u.exp, 10); } });
+      if (Array.isArray(b.lines)) b.lines.forEach((u) => { const l = p.lines.find((y) => y.pid === u.pid); if (l) { l.lot = str(u.lot, 60); l.exp = str(u.exp, 10); const fl = !l.exp && findLot(l.pid, l.lot); if (fl) l.exp = expToDate(fl.exp); } });
       if (b.status === "production" && ["sent", "confirmed"].includes(p.status)) setPoStatus(p, "production");
       if (b.status === "shipped" && ["sent", "confirmed", "production"].includes(p.status)) { p.carrier = str(b.carrier, 40); p.tracking = str(b.tracking, 80); setPoStatus(p, "shipped"); }
       if (b.lines || b.expected != null) ev(p, "Manufacturer updated lots / dates");
@@ -459,6 +528,7 @@ async function handle(req, srv) {
   // --- admin ---
   if (!authed(req)) return json({ error: "Please sign in." }, 401);
   if (path === "/api/state" && m === "GET") return json(adminState());
+  if (path === "/api/inv/sync" && m === "POST") { await syncInventory(); return json(adminState()); }
   if (path === "/api/backup" && m === "GET") return json({ ...S, auth: undefined, sessions: undefined });
   if (path === "/api/logout" && m === "POST") { delete S.sessions[sha(cookie(req))]; save(); return json({ ok: true }, 200, { "set-cookie": "mdw_s=; Path=/; Max-Age=0" }); }
   if (path === "/api/password" && m === "POST") {
@@ -478,6 +548,9 @@ async function handle(req, srv) {
 }
 
 load();
+loadInventory();
+syncInventory();
+setInterval(syncInventory, 10 * 60 * 1000);
 Bun.serve({
   port: Number(Bun.env.PORT) || 3000,
   hostname: "0.0.0.0",

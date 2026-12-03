@@ -1,0 +1,27 @@
+const B="http://localhost:3111"; let cookie="";
+const J=async(p,d,noauth)=>{const r=await fetch(B+p,{method:d?"POST":"GET",headers:{"content-type":"application/json",...(cookie&&!noauth?{cookie}:{})},body:d?JSON.stringify(d):undefined});const sc=r.headers.get("set-cookie");if(sc)cookie=sc.split(";")[0];return {s:r.status,j:await r.json()}};
+const ok=(c,m)=>{console.log((c?"PASS ":"FAIL ")+m); if(!c)process.exitCode=1};
+await J("/api/login",{password:"longpassword1"});
+let D=(await J("/api/state")).j; const act=async(a,p)=>{const x=await J("/api/act",{a,...p}); if(x.s!==200)console.log("  ->",x.j); else D=x.j; return x};
+ok(D.inv.count===10&&!D.inv.err,"feed synced: "+D.inv.count+" items");
+ok(D.inv.byPid.v23&&D.inv.byPid.v23.q===1481,"BPC-157 vial = amber+clear+blue 607+849+25 = "+D.inv.byPid.v23?.q);
+ok(D.inv.byPid.n11?.q===658&&D.inv.byPid.o11?.q===658,"Melanotan nasal & oral both map to spray stock");
+ok(D.inv.byPid.c01?.q===211,"5-Amino capsule matched");
+ok(D.inv.byPid.n21?.q===1758,"combo BPC/TB spray matched");
+ok(D.inv.extra.some(x=>x.name==="Klotho Frag"),"Klotho listed as not-in-catalog");
+const pub=(await J("/api/p/wholesale",null,true)).j;
+const bpc=pub.products.find(p=>p.id==="v23");
+ok(bpc.inv.v.length===3&&bpc.inv.d.sds[0].id==="1mGL2Q8nW6uDoftpB0Cy9eSeZxuXXaLjb"&&bpc.inv.d.ins.length===1&&bpc.inv.d.stab.length===1,"portal: 3 variants, docs deduped");
+ok(bpc.inv.v[1].lots[0].coa.id==="1csR2G0gnnj5b86l6kdiQsN1ZHRcI4N2g","portal: lot COA id");
+ok(pub.invExtra.length>=2&&pub.invNote.includes("unlabeled"),"portal: extras + note");
+const bad=pub.invExtra.find(x=>x.name.includes("img"));
+ok(bad&&bad.inv.d.sds.length===0&&bad.inv.v[0].lots[0].coa===null,"javascript: URLs dropped from feed docs");
+ok(!JSON.stringify(pub).includes('"cost"'),"no cost leak");
+// lot autofill on PO
+const p=D.pos.find(x=>x.lines.some(l=>l.pid==="v04")&&x.status!=="received")||D.pos[0];
+const line=p.lines.find(l=>l.pid==="v04");
+if(line){ await act("po.update",{id:p.id,patch:{lines:[{pid:"v04",lot:"SEG10V1125"}]}}); const l2=D.pos.find(x=>x.id===p.id).lines.find(l=>l.pid==="v04"); ok(l2.exp==="2027-11-30","lot SEG10V1125 autofills expiry 2027-11-30: "+l2.exp); } else console.log("skip autofill (no v04 line)");
+const r=await J("/api/inv/sync",{}); ok(r.s===200&&r.j.inv.count===10,"manual sync endpoint");
+const r2=await J("/api/inv/sync",{},true); ok(r2.s===401,"sync requires login");
+await act("settings.save",{s:{...D.settings,invUrl:"javascript:alert(1)"}}); ok(D.settings.invUrl==="","bad feed url rejected");
+await act("settings.save",{s:{...D.settings,invUrl:"https://protixa.netlify.app/.netlify/functions/inventory"}});

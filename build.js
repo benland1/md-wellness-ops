@@ -14,7 +14,7 @@ const html = async (title, cssFiles, jsFiles) => `<!DOCTYPE html><html lang="en"
 const pages = { admin: await html("MD Wellness — Operations", ["shared.css", "admin.css"], ["shared.js", "pricing.js", "admin.js"]), portal: await html("MD Wellness — Wholesale Ordering", ["shared.css", "portal.css"], ["shared.js", "portal.js"]), catalog: r("catalog.json") };
 const assets = {};
 for (const k in pages) { assets[k] = gzipSync(pages[k], { level: 9 }).toString("base64"); console.log(k, pages[k].length, "->", assets[k].length); writeFileSync(".tmp/" + k + ".html", pages[k]); }
-let server = r("server.js").replace("/*__ASSETS__*/ {}", JSON.stringify(assets)).replace("/*__PRICING__*/", r("pricing.js"));
+let server = r("server.js").replace("/*__ASSETS__*/ {}", JSON.stringify(assets)).replace("/*__PRICING__*/", r("pricing.js")).replace("/*__INVENTORY__*/", r("inventory.js"));
 writeFileSync(".tmp/server.js", server);
 const sb = await Bun.build({ entrypoints: [".tmp/server.js"], minify: { whitespace: true, syntax: true }, target: "bun", external: ["node:*"] });
 if (!sb.success) throw new Error(sb.logs.join("\n"));
