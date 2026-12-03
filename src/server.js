@@ -44,7 +44,7 @@ let S;
 function seed() {
   const cat = JSON.parse(new TextDecoder().decode(gunzip(ASSETS.catalog)));
   return {
-    v: 5, auth: null, sessions: {}, ctr: { so: 1000, po: 2000 },
+    v: 6, auth: null, users: [], sessions: {}, ctr: { so: 1000, po: 2000 },
     settings: {
       company: { name: "MD Wellness", email: "support@mdwellness.com", phone: "", line1: "2278 Froude St", line2: "", city: "San Diego", state: "CA", zip: "92107", country: "USA", site: "mdwellness.com" },
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
@@ -85,6 +85,16 @@ function migrate() {
     if (S.settings.invUrl == null) S.settings.invUrl = DEFAULT_INV_URL;
     if (S.settings.invNote == null) S.settings.invNote = "All in-stock products come unlabeled.";
     S.v = 5; save(); console.log("Migrated data to v5 (manufacturer inventory feed)");
+  }
+  if (S.v < 6) {
+    S.users = S.users || [];
+    if (S.auth && !S.users.length) {
+      const owner = { id: rid(), name: "Owner", email: "", role: "owner", salt: S.auth.salt, hash: S.auth.hash, created: now(), invite: null };
+      S.users.push(owner);
+      Object.keys(S.sessions || {}).forEach((k) => { const v = S.sessions[k]; S.sessions[k] = typeof v === "number" ? { exp: v, uid: owner.id } : v; });
+    }
+    delete S.auth;
+    S.v = 6; save(); console.log("Migrated data to v6 (team accounts)");
   }
 }
 let lastBackup = "";
@@ -164,7 +174,8 @@ const po = (id) => S.pos.find((p) => p.id === id);
 const tierIdx = (qty, tiers) => { let i = 0; tiers.forEach((t, k) => { if (qty >= t) i = k; }); return i; };
 const priceFor = (p, qty, a) => { const ti = tierAt(qty, SELL_TIERS); return sellInfo(p, ti, discFor(a, ti), S.settings).price; };
 const costFor = (p, qty) => costs(p, S.settings)[tierAt(qty, COST_TIERS)];
-const ev = (doc, m) => { (doc.ev = doc.ev || []).push({ t: now(), m }); };
+let ACTOR = null;
+const ev = (doc, m) => { (doc.ev = doc.ev || []).push(ACTOR ? { t: now(), m, by: ACTOR } : { t: now(), m }); };
 
 function buildItems(raw, a, allowOverride) {
   if (!Array.isArray(raw) || !raw.length) throw new E("Add at least one product.");
@@ -383,6 +394,28 @@ const ACT = {
     if ("base" in x) { const bse = str(x.base, 200).replace(/\/+$/, ""); s.base = /^https:\/\/[\w.-]+$/.test(bse) ? bse : ""; }
     s.webhook = /^https:\/\//.test(str(x.webhook, 500)) ? str(x.webhook, 500) : ""; s.invoiceNote = str(x.invoiceNote, 2000);
   },
+  "user.invite"(b) {
+    const name = str(b.name, 80), email = str(b.email, 200).toLowerCase();
+    if (!name) throw new E("Enter their name.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new E("Enter a valid email.");
+    if (findUserByEmail(email)) throw new E("Someone on the team already uses that email.");
+    S.users.push({ id: rid(), name, email, role: "admin", salt: "", hash: "", created: now(), invite: newInvite() });
+  },
+  "user.reinvite"(b) { const u = S.users.find((x) => x.id === b.id); if (!u) throw new E("Not found."); if (u.role === "owner") throw new E("Use 'Change password' for the owner account."); u.invite = newInvite(); },
+  "user.remove"(b, me) {
+    const u = S.users.find((x) => x.id === b.id); if (!u) return;
+    if (u.role === "owner") throw new E("The owner account can't be removed.");
+    if (u.id === me.id) throw new E("You can't remove yourself.");
+    S.users = S.users.filter((x) => x.id !== u.id);
+    Object.keys(S.sessions).forEach((k) => { if (S.sessions[k] && S.sessions[k].uid === u.id) delete S.sessions[k]; });
+  },
+  "user.self"(b, me) {
+    const email = str(b.email, 200).toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new E("Enter a valid email.");
+    const other = email && findUserByEmail(email); if (other && other.id !== me.id) throw new E("Someone else on the team uses that email.");
+    if (!email && me.role !== "owner") throw new E("Your email is needed to sign in.");
+    me.name = str(b.name, 80) || me.name; me.email = email;
+  },
   "settings.rotatePublic"() { S.settings.publicToken = tok(); },
 };
 
@@ -401,16 +434,21 @@ function limited(key, max, ms) {
 const ipOf = (req, srv) => (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || srv.requestIP(req)?.address || "?";
 const cookie = (req) => (req.headers.get("cookie") || "").match(/(?:^|;\s*)mdw_s=([\w-]+)/)?.[1];
 function authed(req) {
-  const c = cookie(req); if (!c) return false;
-  const s = S.sessions[sha(c)]; if (!s) return false;
-  if (s < Date.now()) { delete S.sessions[sha(c)]; return false; }
-  return true;
+  const c = cookie(req); if (!c) return null;
+  const s = S.sessions[sha(c)]; if (!s || typeof s !== "object") return null;
+  if (s.exp < Date.now()) { delete S.sessions[sha(c)]; return null; }
+  const u = S.users.find((x) => x.id === s.uid && x.hash);
+  if (!u) { delete S.sessions[sha(c)]; return null; }
+  return u;
 }
+const pubUser = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, created: u.created, last: u.last || null, pending: !u.hash, invite: u.invite && u.invite.exp > Date.now() ? u.invite.t : null, inviteExp: u.invite ? u.invite.exp : null });
+const findUserByEmail = (e) => { e = str(e, 200).toLowerCase(); return e ? S.users.find((u) => u.email && u.email.toLowerCase() === e) : null; };
+const newInvite = () => ({ t: tok(), exp: Date.now() + 7 * 864e5 });
 const hashPw = (pw, salt) => scryptSync(pw, salt, 32).toString("hex");
-function newSession(req) {
+function newSession(req, u) {
   const t = tok(), secure = new URL(req.url).protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
-  Object.keys(S.sessions).forEach((k) => { if (S.sessions[k] < Date.now()) delete S.sessions[k]; });
-  S.sessions[sha(t)] = Date.now() + 30 * 864e5; save();
+  Object.keys(S.sessions).forEach((k) => { const v = S.sessions[k]; if (!v || typeof v !== "object" || v.exp < Date.now()) delete S.sessions[k]; });
+  S.sessions[sha(t)] = { exp: Date.now() + 30 * 864e5, uid: u.id }; u.last = now(); save();
   return { "set-cookie": `mdw_s=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}` };
 }
 function invAdmin() {
@@ -418,7 +456,7 @@ function invAdmin() {
   const byPid = {}; Object.keys(map).forEach((pid) => { const its = map[pid].map((i) => INV.items[i]); byPid[pid] = { q: its.reduce((x, it) => x + it.qty, 0), lots: its.flatMap((it) => it.lots.map((l) => ({ code: l.code, exp: l.exp, qty: l.qty, d: it.desc }))) }; });
   return { at: INV.at, fetched: INV.fetched, err: INV.err, count: INV.items.length, byPid, extra: extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, desc: it.desc, qty: it.qty }; }) };
 }
-const adminState = () => ({ inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
+const adminState = (me) => ({ me: me ? pubUser(me) : null, users: S.users.map(pubUser), inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
 function portalData(a) {
   const c = S.settings.company, ix = invIndex();
   return {
@@ -442,7 +480,7 @@ async function handle(req, srv) {
   if (m === "GET") {
     if (path === "/health") return json({ ok: true, durable: DURABLE });
     if (path === "/") return new Response(null, { status: 302, headers: { location: "/admin" } });
-    if (path === "/admin") return page("admin");
+    if (path === "/admin" || /^\/join\/[\w-]{10,}$/.test(path)) return page("admin");
     if (path === "/order" || path === "/wholesale" || /^\/(o|po)\/[\w-]{6,}$/.test(path)) return page("portal");
     const pm = path.match(/^\/([a-z0-9][a-z0-9-]{4,60})\/?$/);
     if (pm && !RESERVED.has(pm[1])) return page("portal");
@@ -454,25 +492,44 @@ async function handle(req, srv) {
     if (origin && new URL(origin).host !== (req.headers.get("x-forwarded-host") || req.headers.get("host"))) return json({ error: "Bad origin." }, 403);
   }
   // --- session ---
-  if (path === "/api/session" && m === "GET") return json({ setup: !S.auth, authed: authed(req) });
+  if (path === "/api/session" && m === "GET") { const u = authed(req); return json({ setup: !S.users.some((x) => x.role === "owner"), authed: !!u }); }
+  if (path === "/api/join" && m === "GET") {
+    const t = str(url.searchParams.get("t"), 80), u = t && S.users.find((x) => x.invite && x.invite.t === t && x.invite.exp > Date.now());
+    if (!u) return json({ error: "This invite link has expired or was already used. Ask for a new one." }, 404);
+    return json({ name: u.name, email: u.email, company: S.settings.company.name, reset: !!u.hash });
+  }
+  if (path === "/api/join" && m === "POST") {
+    if (limited("j" + ip, 10, 9e5)) return json({ error: "Too many attempts. Try again in 15 minutes." }, 429);
+    const b = await body(req), t = str(b.t, 80), u = t && S.users.find((x) => x.invite && x.invite.t === t && x.invite.exp > Date.now());
+    if (!u) return json({ error: "This invite link has expired or was already used. Ask for a new one." }, 404);
+    if (str(b.password, 200).length < 10) return json({ error: "Use at least 10 characters." }, 400);
+    u.salt = rid(16); u.hash = hashPw(String(b.password), u.salt); u.invite = null;
+    Object.keys(S.sessions).forEach((k) => { if (S.sessions[k] && S.sessions[k].uid === u.id) delete S.sessions[k]; });
+    return json({ ok: true }, 200, newSession(req, u));
+  }
   if (path === "/api/setup" && m === "POST") {
     if (limited("s" + ip, 8, 9e5)) return json({ error: "Too many attempts. Try again in 15 minutes." }, 429);
     const b = await body(req);
-    if (S.auth) return json({ error: "Already set up." }, 400);
+    if (S.users.some((x) => x.role === "owner")) return json({ error: "Already set up." }, 400);
     const a = Buffer.from(sha(str(b.code))), c = Buffer.from(sha(SETUP_CODE));
     if (!SETUP_CODE || !timingSafeEqual(a, c)) return json({ error: "That setup code is not right." }, 403);
     if (str(b.password, 200).length < 10) return json({ error: "Use at least 10 characters." }, 400);
-    const salt = rid(16); S.auth = { salt, hash: hashPw(String(b.password), salt) };
-    return json({ ok: true }, 200, newSession(req));
+    const salt = rid(16), owner = { id: rid(), name: str(b.name, 80) || "Owner", email: str(b.email, 200).toLowerCase(), role: "owner", salt, hash: hashPw(String(b.password), salt), created: now(), invite: null };
+    S.users.push(owner);
+    return json({ ok: true }, 200, newSession(req, owner));
   }
   if (path === "/api/login" && m === "POST") {
     if (limited("l" + ip, 8, 9e5)) return json({ error: "Too many attempts. Try again in 15 minutes." }, 429);
     const b = await body(req);
-    if (!S.auth) return json({ error: "Not set up yet." }, 400);
-    const h = Buffer.from(hashPw(String(b.password || ""), S.auth.salt)), g = Buffer.from(S.auth.hash);
-    if (!timingSafeEqual(h, g)) return json({ error: "Wrong password." }, 403);
+    if (!S.users.length) return json({ error: "Not set up yet." }, 400);
+    const email = str(b.email, 200).toLowerCase();
+    // The owner may sign in with just the password (that's how it worked before team accounts).
+    const u = email ? findUserByEmail(email) : S.users.find((x) => x.role === "owner");
+    const salt = u && u.hash ? u.salt : "x", want = u && u.hash ? u.hash : hashPw("x", "y");
+    const h = Buffer.from(hashPw(String(b.password || ""), salt)), g = Buffer.from(want);
+    if (!u || !u.hash || !timingSafeEqual(h, g)) return json({ error: email ? "Email or password is wrong." : "Wrong password. Team members: enter your email too." }, 403);
     hits.delete("l" + ip);
-    return json({ ok: true }, 200, newSession(req));
+    return json({ ok: true }, 200, newSession(req, u));
   }
   // --- public: order links ---
   let mm;
@@ -526,23 +583,27 @@ async function handle(req, srv) {
     }
   }
   // --- admin ---
-  if (!authed(req)) return json({ error: "Please sign in." }, 401);
-  if (path === "/api/state" && m === "GET") return json(adminState());
-  if (path === "/api/inv/sync" && m === "POST") { await syncInventory(); return json(adminState()); }
-  if (path === "/api/backup" && m === "GET") return json({ ...S, auth: undefined, sessions: undefined });
+  const ME = authed(req);
+  if (!ME) return json({ error: "Please sign in." }, 401);
+  if (path === "/api/state" && m === "GET") return json(adminState(ME));
+  if (path === "/api/inv/sync" && m === "POST") { await syncInventory(); return json(adminState(ME)); }
+  if (path === "/api/backup" && m === "GET") return json({ ...S, users: S.users.map(pubUser), sessions: undefined });
   if (path === "/api/logout" && m === "POST") { delete S.sessions[sha(cookie(req))]; save(); return json({ ok: true }, 200, { "set-cookie": "mdw_s=; Path=/; Max-Age=0" }); }
   if (path === "/api/password" && m === "POST") {
     const b = await body(req);
-    if (hashPw(String(b.current || ""), S.auth.salt) !== S.auth.hash) throw new E("Current password is wrong.");
+    if (hashPw(String(b.current || ""), ME.salt) !== ME.hash) throw new E("Current password is wrong.");
     if (str(b.next, 200).length < 10) throw new E("Use at least 10 characters.");
-    const salt = rid(16); S.auth = { salt, hash: hashPw(String(b.next), salt) }; S.sessions = {};
-    return json({ ok: true }, 200, newSession(req));
+    ME.salt = rid(16); ME.hash = hashPw(String(b.next), ME.salt);
+    Object.keys(S.sessions).forEach((k) => { if (S.sessions[k] && S.sessions[k].uid === ME.id) delete S.sessions[k]; });
+    return json({ ok: true }, 200, newSession(req, ME));
   }
   if (path === "/api/act" && m === "POST") {
     const b = await body(req), fn = ACT[b.a];
     if (!fn) throw new E("Unknown action.");
-    fn(b); save();
-    return json(adminState());
+    ACTOR = ME.name || ME.email || "Admin";
+    try { fn(b, ME); } finally { ACTOR = null; }
+    save();
+    return json(adminState(ME));
   }
   return json({ error: "Not found." }, 404);
 }

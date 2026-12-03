@@ -233,6 +233,10 @@ function vPurchasing() {
   <div class="sec"><h2>Purchase orders</h2><button class="btn sm" data-a="csv" data-v="pay">Export CSV</button></div>
   <div class="tablewrap">${D.pos.length ? h`<table><thead><tr><th>PO</th><th>Created</th><th>For orders</th><th class="right">Units</th><th class="right">Total</th><th class="right">Balance</th><th>Expected</th><th>Status</th></tr></thead><tbody>${D.pos.map((p) => { const os = D.orders.filter((o) => o.poId === p.id); return h`<tr class="click" data-a="open" data-t="po" data-id="${p.id}"><td class="mono"><b>${p.num}</b></td><td class="dim nowrap">${dt(p.created)}</td><td class="mono dim">${os.length ? os.map((o) => o.num).join(", ") : "stock"}</td><td class="right num">${int(p.lines.reduce((s, l) => s + l.qty, 0))}</td><td class="right num">${money(p.total)}</td><td class="right num ${bal(p) <= 0.005 ? "faint" : ""}">${pOwed(p) ? money(bal(p)) : "—"}</td><td class="dim nowrap">${dt(p.expected) || "—"}</td><td>${pill(p.status, P_LABEL[p.status])}${p.ack ? h` <span class="sage" title="Acknowledged by manufacturer">✓</span>` : ""}</td></tr>`; })}</tbody></table>` : h`<div class="empty">No purchase orders yet.</div>`}</div>`;
 }
+A.userInvite = () => { const name = val("tm-name"); act("user.invite", { name, email: val("tm-email") }, name + " added — click “Copy invite link” and send it to them"); };
+A.userReinvite = (d) => act("user.reinvite", { id: d.id }, "New link created — copy it and send it");
+A.userRemove = (d) => confirm("Remove " + d.n + " from the team? They'll be signed out right away.") && act("user.remove", { id: d.id }, d.n + " removed");
+A.userSelf = () => act("user.self", { name: val("me-name"), email: val("me-email") }, "Your details are saved");
 A.invSync = async () => { toast("Syncing inventory…"); try { D = await api("/api/inv/sync", {}); render(); toast(D.inv.err ? "Sync failed: " + D.inv.err : "Inventory synced · " + D.inv.count + " items", !!D.inv.err); } catch (e) { toast(e.message, true); } };
 A.invAdd = (d) => { const x = D.inv.extra[Number(d.i)], f = /vial/i.test(x.form) ? "10mL Vial" : /cap/i.test(x.form) ? "Capsule Bottle" : "15mL Nasal Spray"; V.modal = { t: "prod", p: { n: x.name.replace(/\//g, " / ") + " – " + x.dose.replace(/\//g, " / "), f, c: "", cost: [0, 0, 0], cx: [null, null, null], w: [0, 0, 0, 0, 0, 0, 0], on: true } }; render(); };
 A.poTier = (d) => { V.poTier = d.v === "auto" ? "auto" : Number(d.v); render(); };
@@ -307,6 +311,15 @@ function vCatalog() {
 
 const fld = (id, label, value, attrs) => h`<label class="f"><span>${label}</span><input id="${id}" value="${value == null ? "" : value}" ${raw(attrs || "")}></label>`;
 const addrFields = (pre, a) => h`<div class="grid g2">${fld(pre + "line1", "Address", a.line1)}${fld(pre + "line2", "Suite / unit", a.line2)}</div><div class="grid g4">${fld(pre + "city", "City", a.city)}${fld(pre + "state", "State", a.state)}${fld(pre + "zip", "ZIP", a.zip)}${fld(pre + "country", "Country", a.country)}</div>`;
+function teamCard() {
+  const me = D.me || {}, invUrl = (u) => link("/join/" + u.invite);
+  const mail = (u) => "mailto:" + encodeURIComponent(u.email) + "?subject=" + encodeURIComponent("Your " + D.settings.company.name + " dashboard access") + "&body=" + encodeURIComponent(`Hi ${u.name},\n\nI've given you admin access to our ${D.settings.company.name} operations dashboard. Set your password here (link works for 7 days):\n${invUrl(u)}\n\nAfter that, sign in at ${link("/admin")} with this email address.`);
+  return h`<div class="card stack teamcard"><h3>Team</h3><p class="faint sm">Everyone here has full admin access: orders, purchasing, money, catalog and settings. Add someone, then send them their invite link — they choose their own password.</p>
+  <div class="team">${D.users.map((u) => h`<div class="tm"><div class="grow"><b>${u.name || "—"}${u.id === me.id ? h` <span class="faint">(you)</span>` : ""}</b><div class="faint sm">${u.email || (u.role === "owner" ? "no email yet — add one below" : "")}</div></div><span class="pill plain">${u.role === "owner" ? "Owner" : "Admin"}</span>${u.pending ? h`<span class="pill st-new">Invite pending</span>` : h`<span class="faint sm nowrap">${u.last ? "last in " + dt(u.last) : "never signed in"}</span>`}
+  <div class="row">${u.invite ? h`<button class="btn sm pri" data-a="copy" data-text="${invUrl(u)}" data-msg="Invite link copied">Copy invite link</button><a class="btn sm" href="${mail(u)}">Email it</a>` : u.role !== "owner" ? h`<button class="btn sm ghost" data-a="userReinvite" data-id="${u.id}" title="Make a new link so they can set a new password">${u.pending ? "New invite link" : "Password reset link"}</button>` : ""}${u.role !== "owner" && u.id !== me.id ? h`<button class="btn sm ghost danger" data-a="userRemove" data-id="${u.id}" data-n="${u.name}">Remove</button>` : ""}</div></div>`)}</div>
+  <div class="addtm">${fld("tm-name", "Name", "", 'placeholder="Full name"')}${fld("tm-email", "Email", "", 'type="email" placeholder="name@company.com"')}<button class="btn pri" data-a="userInvite">Add to team</button></div>
+  <details${!me.email ? raw(" open") : ""}><summary class="sm">Your account details</summary><div class="grid g2" style="margin-top:10px">${fld("me-name", "Your name", me.name)}${fld("me-email", "Your sign-in email", me.email, 'type="email"')}</div><button class="btn sm" data-a="userSelf" style="margin-top:10px">Save my details</button></details></div>`;
+}
 function vSettings() {
   const s = D.settings, c = s.company, m = s.mfr;
   return h`${head("Settings", "Your company details, your manufacturer, and how order links behave.", h`<button class="btn pri" data-a="setSave">Save settings</button>`)}
@@ -319,12 +332,12 @@ function vSettings() {
   ${missing.length ? h`<details><summary class="sm">${missing.length} catalog product${missing.length === 1 ? "" : "s"} with no inventory data</summary><ul class="faint sm ilist">${missing.map((p) => h`<li>${p.n} <span class="faint">· ${p.f}</span></li>`)}</ul></details>` : ""}
   ${(iv.extra || []).length ? h`<details><summary class="sm">${iv.extra.length} feed item${iv.extra.length === 1 ? "" : "s"} not in your catalog (shown on links as "pricing on request")</summary><ul class="faint sm ilist">${iv.extra.map((x, i) => h`<li>${x.name} ${x.dose} <span class="faint">· ${x.desc} · ${int(x.qty)} in stock</span> <button class="lnk" data-a="invAdd" data-i="${i}">add to catalog</button></li>`)}</ul></details>` : ""}`; })()}</div>
   <div class="card stack"><h3>Order links & invoices</h3>${fld("s-base", "Address used in share links", s.base, `placeholder="${D.publicUrl || location.origin}"`)}<p class="faint sm">Leave blank to use ${D.publicUrl || location.origin}. Client links look like ${(s.base || D.publicUrl || location.origin).replace(/^https?:\/\//, "")}/apex-clinic-k7m2q.</p>${fld("s-terms", "Default client payment terms (days after confirmation, 0 = due on receipt)", s.terms, 'type="number" min="0"')}<label class="row"><input type="checkbox" id="s-public" ${s.publicLink ? raw("checked") : ""}> <span>Allow the new-client link (anyone with it can submit an order request)</span></label><label class="f"><span>Note printed on invoices and shown on order links</span><textarea id="s-note">${s.invoiceNote}</textarea></label>${fld("s-webhook", "New-order webhook (optional https URL — e.g. an n8n webhook that emails or texts you)", s.webhook, 'placeholder="https://"')}</div>
-  <div class="card stack"><h3>Security & backup</h3><div class="grid g2">${fld("pw-cur", "Current password", "", 'type="password" autocomplete="current-password"')}${fld("pw-new", "New password (10+ characters)", "", 'type="password" autocomplete="new-password"')}</div><div class="row wrap"><button class="btn" data-a="pwSave">Change password</button><button class="btn" data-a="backup">Download full backup</button><button class="btn ghost" data-a="logout">Sign out</button></div><p class="faint sm">Storage: ${D.durable ? "persistent volume attached, with a daily automatic backup kept for 3 weeks." : "NOT persistent — attach a volume."}</p></div></div>`;
+  ${teamCard()}<div class="card stack"><h3>Security & backup</h3><div class="grid g2">${fld("pw-cur", "Current password", "", 'type="password" autocomplete="current-password"')}${fld("pw-new", "New password (10+ characters)", "", 'type="password" autocomplete="new-password"')}</div><div class="row wrap"><button class="btn" data-a="pwSave">Change password</button><button class="btn" data-a="backup">Download full backup</button><button class="btn ghost" data-a="logout">Sign out</button></div><p class="faint sm">Storage: ${D.durable ? "persistent volume attached, with a daily automatic backup kept for 3 weeks." : "NOT persistent — attach a volume."}</p></div></div>`;
 }
 
 // ---------- drawers ----------
 const payBlock = (d, t) => h`<div class="blk"><div class="row between"><h3>Payments</h3><span class="num ${bal(d) > 0.005 ? "" : "sage"}">${bal(d) > 0.005 ? money(bal(d)) + " due" : d.total > 0 ? "Paid in full" : ""}</span></div>${(d.pay || []).map((p) => h`<div class="row payrow"><span class="dim">${dty(p.date)}</span><span class="grow">${[p.method, p.ref].filter(Boolean).join(" · ") || "Payment"}</span><b class="num">${money(p.amount)}</b><button class="lnk faint" data-a="${t === "order" ? "ounpay" : "punpay"}" data-id="${d.id}" data-pay="${p.id}" title="Remove">×</button></div>`)}<div class="payadd"><input id="pay-amt" class="num" type="number" step="0.01" placeholder="Amount" value="${bal(d) > 0.005 ? bal(d).toFixed(2) : ""}"><input id="pay-date" type="date" value="${today()}"><select id="pay-method">${["ACH", "Wire", "Check", "Card", "Zelle", "Cash", "Other"].map((m) => h`<option>${m}</option>`)}</select><input id="pay-ref" placeholder="Reference #"><button class="btn sm" data-a="${t === "order" ? "opay" : "ppay"}" data-id="${d.id}">Record</button></div></div>`;
-const log = (d) => h`<div class="blk"><h3>Activity</h3><div class="log">${(d.ev || []).slice().reverse().map((e) => h`<div><span class="faint mono">${new Date(e.t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span> ${e.m}</div>`)}</div></div>`;
+const log = (d) => h`<div class="blk"><h3>Activity</h3><div class="log">${(d.ev || []).slice().reverse().map((e) => h`<div><span class="faint mono">${new Date(e.t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span> ${e.m}${e.by ? h` <span class="faint">· ${e.by}</span>` : ""}</div>`)}</div></div>`;
 
 function profitBlock(o) {
   const e = econ(o), neg = e.profit < 0;
@@ -438,7 +451,7 @@ function render() {
   const views = { overview: vOverview, orders: vOrders, purchasing: vPurchasing, accounts: vAccounts, money: vMoney, trace: vTrace, catalog: vCatalog, settings: vSettings };
   const badge = { orders: D.orders.filter((o) => o.status === "new").length, purchasing: needsPO().length, accounts: D.accounts.filter((a) => a.pending).length };
   const sy = $("#drawer .dbody")?.scrollTop;
-  $("#app").innerHTML = h`<aside class="side"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><nav class="nav">${NAV.map(([k, l]) => h`<button class="${V.view === k ? "on" : ""}" data-a="nav" data-v="${k}">${svg(k)}<span>${l}</span>${badge[k] ? h`<i class="num">${badge[k]}</i>` : ""}</button>`)}</nav><div class="sidefoot faint sm">${D.settings.company.site}</div></aside><main class="main">${(views[V.view] || vOverview)()}</main>
+  $("#app").innerHTML = h`<aside class="side"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><nav class="nav">${NAV.map(([k, l]) => h`<button class="${V.view === k ? "on" : ""}" data-a="nav" data-v="${k}">${svg(k)}<span>${l}</span>${badge[k] ? h`<i class="num">${badge[k]}</i>` : ""}</button>`)}</nav><div class="sidefoot faint sm">${D.me ? h`<div class="who"><b>${D.me.name || D.me.email}</b><span>${D.me.role === "owner" ? "Owner" : "Admin"}${D.users.length > 1 ? " · team of " + D.users.length : ""}</span></div>` : ""}${D.settings.company.site}</div></aside><main class="main">${(views[V.view] || vOverview)()}</main>
   <div id="drawer" class="${V.open ? "show" : ""}">${V.open ? h`<div class="scrim" data-a="close"></div><div class="dbody">${V.open.t === "order" ? (order(V.open.id) ? dOrder(order(V.open.id)) : "") : po(V.open.id) ? dPO(po(V.open.id)) : ""}</div>` : ""}</div>
   <div id="modal" class="${V.modal ? "show" : ""} ${V.modal?.t === "doc" ? "docm" : ""}">${V.modal ? h`<div class="scrim" data-a="closeModal"></div><div class="mbody">${{ acct: mAcct, order: mOrder, prod: mProd, doc: mDoc }[V.modal.t]()}</div>` : ""}</div>`.s;
   if (sy) { const b = $("#drawer .dbody"); if (b) b.scrollTop = sy; }
@@ -466,18 +479,36 @@ document.addEventListener("change", (e) => {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (V.modal || V.open)) { if (V.modal) V.modal = null; else V.open = null; render(); } });
 window.addEventListener("hashchange", () => { const v = location.hash.slice(1); if (NAV.some((n) => n[0] === v) && v !== V.view) { V.view = v; V.open = null; render(); } });
 
-function authScreen(setup, err) {
-  $("#app").innerHTML = h`<div class="auth"><form class="card stack" id="authf"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><h2>${setup ? "Set up your dashboard" : "Sign in"}</h2>${setup ? h`<p class="dim">Enter the one-time setup code, then choose the password you'll use from now on.</p>${fld("au-code", "Setup code", "", 'autocomplete="off" required')}` : ""}${fld("au-pw", setup ? "Choose a password (10+ characters)" : "Password", "", `type="password" required autocomplete="${setup ? "new-password" : "current-password"}"`)}${setup ? fld("au-pw2", "Repeat password", "", 'type="password" required autocomplete="new-password"') : ""}${err ? h`<p class="bad">${err}</p>` : ""}<button class="btn pri" type="submit">${setup ? "Create dashboard" : "Sign in"}</button></form></div>`.s;
+function authScreen(setup, err, keep) {
+  keep = keep || {};
+  $("#app").innerHTML = h`<div class="auth"><form class="card stack" id="authf"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><h2>${setup ? "Set up your dashboard" : "Sign in"}</h2>
+  ${setup ? h`<p class="dim">Enter the one-time setup code, then create the owner account you'll use from now on.</p>${fld("au-code", "Setup code", "", 'autocomplete="off" required')}<div class="grid g2">${fld("au-name", "Your name", keep.name || "", 'autocomplete="name"')}${fld("au-email", "Your email", keep.email || "", 'type="email" autocomplete="email"')}</div>` : h`${fld("au-email", "Email", keep.email || "", 'type="email" autocomplete="username" placeholder="you@company.com"')}<p class="faint sm" style="margin-top:-8px">Owner: if you haven't added your email yet, leave this blank.</p>`}
+  ${fld("au-pw", setup ? "Choose a password (10+ characters)" : "Password", "", `type="password" required autocomplete="${setup ? "new-password" : "current-password"}"`)}${setup ? fld("au-pw2", "Repeat password", "", 'type="password" required autocomplete="new-password"') : ""}${err ? h`<p class="bad">${err}</p>` : ""}<button class="btn pri" type="submit">${setup ? "Create dashboard" : "Sign in"}</button></form></div>`.s;
   $("#authf").onsubmit = async (e) => {
     e.preventDefault();
-    if (setup && val("au-pw") !== val("au-pw2")) return authScreen(true, "Passwords don't match.");
-    try { await api(setup ? "/api/setup" : "/api/login", { code: val("au-code"), password: val("au-pw") }); boot(); } catch (x) { authScreen(setup, x.message); }
+    const k = { name: val("au-name"), email: val("au-email") };
+    if (setup && val("au-pw") !== val("au-pw2")) return authScreen(true, "Passwords don't match.", k);
+    try { await api(setup ? "/api/setup" : "/api/login", { code: val("au-code"), name: k.name, email: k.email, password: val("au-pw") }); boot(); } catch (x) { authScreen(setup, x.message, k); }
   };
-  (setup ? $("#au-code") : $("#au-pw")).focus();
+  (setup ? $("#au-code") : keep.email ? $("#au-pw") : $("#au-email")).focus();
+}
+async function joinScreen(t, err) {
+  let info;
+  try { info = await api("/api/join?t=" + encodeURIComponent(t)); }
+  catch (x) { $("#app").innerHTML = h`<div class="auth"><div class="card stack"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><h2>Link not valid</h2><p class="dim">${x.message}</p><a class="btn" href="/admin">Go to sign in</a></div></div>`.s; return; }
+  $("#app").innerHTML = h`<div class="auth"><form class="card stack" id="joinf"><div class="brand"><b>${info.company}</b><span class="eyebrow">Operations</span></div><h2>${info.reset ? "Set a new password" : "Welcome, " + (info.name || "")}</h2><p class="dim">${info.reset ? "Choose a new password for " : "You've been given full admin access to the " + info.company + " dashboard. Choose a password for "}<b>${info.email}</b>. You'll sign in with that email from now on.</p>${fld("jn-pw", "Password (10+ characters)", "", 'type="password" required autocomplete="new-password"')}${fld("jn-pw2", "Repeat password", "", 'type="password" required autocomplete="new-password"')}${err ? h`<p class="bad">${err}</p>` : ""}<button class="btn pri" type="submit">${info.reset ? "Save password" : "Create my login"}</button></form></div>`.s;
+  $("#joinf").onsubmit = async (e) => {
+    e.preventDefault();
+    if (val("jn-pw") !== val("jn-pw2")) return joinScreen(t, "Passwords don't match.");
+    try { await api("/api/join", { t, password: val("jn-pw") }); history.replaceState(null, "", "/admin"); boot(); } catch (x) { joinScreen(t, x.message); }
+  };
+  $("#jn-pw").focus();
 }
 async function boot() {
   D = null;
   try {
+    const jm = location.pathname.match(/^\/join\/([\w-]+)$/);
+    if (jm) return joinScreen(jm[1]);
     const s = await api("/api/session");
     if (!s.authed) return authScreen(s.setup);
     D = await api("/api/state");

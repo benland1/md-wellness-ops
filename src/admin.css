@@ -145,3 +145,10 @@ tr.off td{opacity:.45}
 .invstat{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px 14px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r)}
 .invstat>div{display:flex;flex-direction:column;gap:5px}.invstat b{color:var(--bone);font-weight:500}.invstat.err{border-color:#6b3d30}
 .invcard details summary{cursor:pointer;color:var(--gold)}.ilist{margin:8px 0 0 18px;display:grid;gap:3px;max-height:260px;overflow:auto}
+.who{display:flex;flex-direction:column;gap:2px;margin-bottom:10px}.who b{color:var(--bone);font-weight:500;font-size:13px}
+.team{display:grid;gap:8px}.tm{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 13px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r)}
+.tm b{color:var(--bone);font-weight:500}
+.addtm{display:grid;grid-template-columns:1fr 1.3fr auto;gap:10px;align-items:end}
+.teamcard details summary{cursor:pointer;color:var(--gold)}
+@media(max-width:760px){.addtm{grid-template-columns:1fr}}
+.tm .grow{min-width:170px}

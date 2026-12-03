@@ -1,0 +1,14 @@
+import { chromium } from "/opt/npm-tools/node_modules/playwright/index.mjs";
+const B="http://localhost:3111"; const b=await chromium.launch(); const pg=await (await b.newContext({viewport:{width:1440,height:950}})).newPage();
+const errs=[]; pg.on("pageerror",e=>errs.push("PAGEERR "+e.message));
+await pg.goto(B+"/admin"); await pg.waitForSelector("#au-email"); await pg.screenshot({path:"/tmp/y_login.png"});
+await pg.fill("#au-pw","longpassword1"); await pg.click("button[type=submit]"); await pg.waitForSelector(".board");
+await pg.click('.side [data-v="settings"]'); await pg.waitForSelector("#tm-name");
+await pg.fill("#tm-name","Jordan Lee"); await pg.fill("#tm-email","jordan@mdwellness.test"); await pg.click('[data-a="userInvite"]'); await pg.waitForTimeout(500);
+await pg.evaluate(()=>document.querySelector(".teamcard").scrollIntoView({block:"center"})); await pg.waitForTimeout(200); await pg.screenshot({path:"/tmp/y_team.png"});
+const tokn=await pg.evaluate(async()=>{const d=await (await fetch("/api/state")).json(); return d.users.find(u=>u.email==="jordan@mdwellness.test").invite});
+const p2=await (await b.newContext({viewport:{width:1440,height:950}})).newPage(); p2.on("pageerror",e=>errs.push("JOIN "+e.message));
+await p2.goto(B+"/join/"+tokn); await p2.waitForSelector("#jn-pw"); await p2.screenshot({path:"/tmp/y_join.png"});
+await p2.fill("#jn-pw","jordanpass123"); await p2.fill("#jn-pw2","jordanpass123"); await p2.click("button[type=submit]"); await p2.waitForSelector(".board"); console.log("join landed on", p2.url());
+await p2.screenshot({path:"/tmp/y_joined.png"});
+console.log(errs.join("\n")||"no page errors"); await b.close();
