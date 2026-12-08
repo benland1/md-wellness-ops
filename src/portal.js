@@ -1,6 +1,6 @@
 const parts = location.pathname.split("/").filter(Boolean), MODE = parts[0] === "po" ? "po" : "order", TOKEN = (parts[0] === "po" || parts[0] === "o" ? parts[1] : parts[0]) || "";
 let P = null, M = null;
-const S = { tab: "shop", q: "", f: "All", cart: {}, open: {}, inv: {}, all: {}, iq: "", if: "All", is: "All", done: null, busy: false, form: null };
+const S = { tab: "shop", q: "", f: "All", cat: "All", stk: false, fd: { goal: "", fmt: "Any", size: 2 }, gq: "", gopen: {}, cart: {}, open: {}, inv: {}, all: {}, iq: "", if: "All", is: "All", done: null, busy: false, form: null };
 const app = () => $("#app");
 const top = (sub, right) => h`<header class="ptop"><div class="brand"><b>${(P || M).brand.name}</b><span class="eyebrow">${sub}</span></div><div class="row">${right || ""}</div></header>`;
 const fail = (msg) => { app().innerHTML = h`<div class="pwrap"><div class="card empty" style="margin-top:80px"><h2>Link not available</h2><p class="dim" style="margin-top:8px">${msg}</p></div></div>`.s; };
@@ -56,13 +56,87 @@ function calc() {
 function keep() { const f = {}; $$("[data-f]").forEach((e) => (f[e.dataset.f] = e.value)); S.form = { ...(S.form || {}), ...f }; }
 const fv = (k, d) => (S.form && S.form[k] != null ? S.form[k] : d || "");
 const fin = (k, label, d, attrs) => h`<label class="f"><span>${label}</span><input data-f="${k}" id="f-${k}" value="${fv(k, d)}" ${raw(attrs || "")}></label>`;
+// ---------- families & product rows ----------
+const G = () => P.guide || { cats: {}, fam: {}, capCat: {}, pack: P.pack };
+let FAMS = null;
+const famsAll = () => (FAMS = FAMS || buildFamilies(P.products, G().capCat));
+const fmtOk = (p) => S.f === "All" || fmtGroup(p.f) === S.f;
+const stkOk = (p) => !S.stk || (p.inv && p.inv.q > 0);
+function shopFamilies() {
+  const q = S.q.trim().toLowerCase();
+  return famsAll().map((f) => {
+    const famHit = !q || (f.name + " " + f.cat + " " + (G().fam[f.key] || "")).toLowerCase().includes(q);
+    const items = f.items.filter((p) => fmtOk(p) && stkOk(p) && (famHit || (p.n + " " + p.f).toLowerCase().includes(q)));
+    return items.length ? { ...f, items } : null;
+  }).filter(Boolean);
+}
+function variantRow(p, sizeTi) {
+  const l = S.cart[p.id], qty = l ? l.qty : 0, ti = tierIdx(Math.max(1, qty), P.tiers), showTi = sizeTi != null && !qty ? sizeTi : ti;
+  return h`<div class="prow ${qty ? "in" : ""}"><div class="grow"><div class="vname"><span class="fpill f-${fmtShort(p.f).split(" ")[0].toLowerCase()}">${fmtShort(p.f)}</span><b>${famStrength(p.n)}</b>${p.inv ? stockBadge(p.inv) : ""}</div><div class="faint sm vlinks"><button class="lnk" data-a="breaks" data-id="${p.id}">${S.open[p.id] ? "hide price breaks" : "price breaks"}</button>${p.inv ? h` · <button class="lnk" data-a="inv" data-id="${"s" + p.id}">${S.inv["s" + p.id] ? "hide lots & documents" : "lots & documents"}</button>` : ""}</div>${S.open[p.id] || qty ? h`<div class="breaks">${P.tiers.map((t, i) => h`<span class="${qty && i === ti ? "on" : ""}"><i>${int(t)}+</i><b class="num">${money(p.p[i])}</b></span>`)}</div>` : ""}</div><div class="pp"><div class="num pu">${money(p.p[showTi])}</div><div class="faint sm">${qty ? "per unit" : sizeTi != null ? "each at " + int(P.tiers[sizeTi]) + "+" : "from " + money(p.p[6])}</div></div><input class="qty num" type="number" min="0" inputmode="numeric" placeholder="${sizeTi != null ? int(P.tiers[sizeTi]) : "Qty"}" data-qty="${p.id}" value="${qty || ""}" aria-label="Quantity for ${p.n}">${S.inv["s" + p.id] ? invPanel("s" + p.id, p.inv) : ""}</div>`;
+}
+const famCard = (f) => h`<div class="fam"><div class="famh"><div class="grow"><div class="famname">${f.name}</div>${G().fam[f.key] ? h`<p class="faint sm">${G().fam[f.key]}</p>` : ""}</div><button class="lnk sm nowrap" data-a="learnFam" data-k="${f.key}">Learn more</button></div><div class="vars">${f.items.map((p) => variantRow(p))}</div></div>`;
+
+// ---------- educate me ----------
+const SIZES = [[0, "A few units", "1–24 per product"], [2, "Starter", "25–249"], [3, "Wholesale", "250–999"], [4, "Volume", "1,000+"]];
+const FORMATS = [
+  ["Vials", "10mL vial", "Glass vial with the widest range of strengths and usually the lowest cost per mg. Available vial colors are listed under “lots & documents”."],
+  ["Nasal sprays", "Nasal spray", "15mL spray bottle with a nasal actuator. Shares the same stock as the oral spray."],
+  ["Oral sprays", "Oral spray", "15mL spray bottle with an oral actuator. Shares the same stock as the nasal spray."],
+  ["Capsules", "Capsules", "Bottle of 30 capsules with a fixed amount per capsule."],
+];
+function finder() {
+  const fd = S.fd, cats = [...new Set(famsAll().map((f) => f.cat))].sort((x, y) => catRank(x) - catRank(y));
+  const res = fd.goal ? famsAll().filter((f) => f.cat === fd.goal).map((f) => ({ ...f, items: f.items.filter((p) => fd.fmt === "Any" || fmtGroup(p.f) === fd.fmt) })).filter((f) => f.items.length) : [];
+  const step = (n, title, body, done) => h`<div class="fstep ${done ? "done" : ""}"><div class="fnum">${n}</div><div class="grow"><div class="ftitle">${title}</div>${body}</div></div>`;
+  return h`<div class="card finder"><div class="eyebrow">Product finder</div><h2>Find the right SKU in three steps</h2>
+  ${step(1, "What are you shopping for?", h`<div class="opts">${cats.map((c) => h`<button class="opt ${fd.goal === c ? "on" : ""}" data-a="fdGoal" data-v="${c}"><b>${c}</b><span>${G().cats[c] || ""}</span></button>`)}</div>`, !!fd.goal)}
+  ${step(2, "Which format do you prefer?", h`<div class="chips">${["Any", ...FORMATS.map((x) => x[0])].map((v) => h`<button class="chip ${fd.fmt === v ? "on" : ""}" data-a="fdFmt" data-v="${v}">${v === "Any" ? "No preference" : v}</button>`)}</div>${fd.fmt !== "Any" ? h`<p class="faint sm" style="margin-top:6px">${FORMATS.find((x) => x[0] === fd.fmt)[2]}</p>` : ""}`, fd.fmt !== "Any")}
+  ${step(3, "Roughly how many units of each product?", h`<div class="chips">${SIZES.map(([ti, l, r]) => h`<button class="chip ${fd.size === ti ? "on" : ""}" data-a="fdSize" data-v="${ti}">${l} <span class="faint">${r}</span></button>`)}</div>`, true)}
+  ${fd.goal ? h`<div class="fres"><div class="row between wrap"><h3>${res.length} compound${res.length === 1 ? "" : "s"} for ${fd.goal}${fd.fmt !== "Any" ? " · " + fd.fmt.toLowerCase() : ""}</h3><span class="faint sm">Prices shown at ${int(P.tiers[fd.size])}+ units. Enter a quantity to add it to your order.</span></div>
+  ${res.length ? res.map((f) => h`<div class="fam"><div class="famh"><div class="grow"><div class="famname">${f.name}</div>${G().fam[f.key] ? h`<p class="faint sm">${G().fam[f.key]}</p>` : ""}</div></div><div class="vars">${f.items.map((p) => variantRow(p, fd.size))}</div></div>`) : h`<p class="faint">None in that format — try “No preference”.</p>`}
+  ${Object.keys(S.cart).length ? h`<div class="row" style="margin-top:12px"><button class="btn pri" data-a="tab" data-v="shop">Review my order (${Object.keys(S.cart).length} item${Object.keys(S.cart).length === 1 ? "" : "s"}) →</button></div>` : ""}</div>` : h`<p class="faint sm fhint">Pick a goal above to see matching products.</p>`}</div>`;
+}
+function learnView() {
+  const pk = G().pack || P.pack, cl = pk.clientlabel || {}, cb = pk.custombottle || {}, gq = S.gq.trim().toLowerCase();
+  const fams = famsAll().filter((f) => !gq || (f.name + " " + f.cat + " " + (G().fam[f.key] || "")).toLowerCase().includes(gq));
+  const letters = [...new Set(famsAll().map((f) => f.name[0].toUpperCase()))];
+  const faq = [
+    ["Do products come labeled?", `${P.invNote || "In-stock products ship unlabeled."} You can choose an MD Wellness label, your own label (+${money(cl.per || 0)} per unit${cl.setup ? ", " + money(cl.setup) + " one-time setup" + (cl.waive ? " waived at " + cl.waive + "+ units" : "") : ""}) or a custom bottle and label (+${money(cb.per || 0)} per unit${cb.setup ? ", " + money(cb.setup) + " setup" : ""}) for each line in your order.`],
+    ["Is there a minimum order?", "No. Pricing starts at 1 unit per product and drops at each volume tier."],
+    ["Do volume tiers combine across products?", "No — each product is priced on its own quantity. Ordering 250 of one product gets the 250+ price for that product."],
+    ["What's the difference between nasal and oral sprays?", "They're the same 15mL spray product with a different actuator, and they share stock. Pick the one that suits your use."],
+    ["How current is the stock shown?", "Stock, lots and expiry dates refresh from our manufacturer every 10 minutes. If you order more than is in stock, we'll confirm the lead time when we confirm your order."],
+    ["When do I pay?", "We send your invoice when we confirm your order and add shipping. Payment terms appear on the invoice."],
+    ["How do I get the COA for my product?", "Every lot's certificate of analysis is under “lots & documents” on each product and in the Inventory & documents tab. Your shipped orders show the lot numbers you received."],
+  ];
+  return h`<div class="learn">
+  <p class="dim lead">A quick guide to our catalog: what each product is, how formats and pricing work, and how to find the right SKU for your order.</p>
+  ${finder()}
+  <div class="lgrid">
+    <div class="card"><div class="eyebrow">Formats</div><h3>Choosing a format</h3><div class="fmtlist">${FORMATS.map(([k, t, d]) => h`<div><b>${t}</b><p class="faint sm">${d}</p><button class="lnk sm" data-a="shopFmt" data-v="${k}">Browse ${k.toLowerCase()} →</button></div>`)}</div></div>
+    <div class="card"><div class="eyebrow">Pricing</div><h3>How pricing works</h3><ul class="bul"><li>Every product has volume tiers: <b>${P.tiers.map((t) => int(t) + "+").join(" · ")}</b> units. The more of one product you order, the lower its unit price.</li><li>Tiers apply per product, not across the whole order.</li>${P.account && P.account.discount ? h`<li>Your <b class="gold">account pricing</b> is already reflected in every price you see.</li>` : ""}<li>Tap “price breaks” on any product to see every tier.</li><li>Shipping is added when we confirm your order.</li></ul></div>
+    <div class="card"><div class="eyebrow">Packaging</div><h3>Labels & bottles</h3><table class="lines"><tbody>${Object.keys(pk).map((k) => h`<tr><td><b>${pk[k].name}</b></td><td class="right num nowrap">${pk[k].per ? "+" + money(pk[k].per) + "/unit" : "included"}</td><td class="faint sm">${pk[k].setup ? money(pk[k].setup) + " setup" + (pk[k].waive ? ", waived at " + pk[k].waive + "+" : "") : ""}</td></tr>`)}</tbody></table><p class="faint sm" style="margin-top:8px">Choose packaging for each product in your order summary.</p></div>
+    <div class="card"><div class="eyebrow">Quality</div><h3>Documentation for every lot</h3><ul class="bul"><li><b>COA</b> — certificate of analysis for each lot.</li><li><b>SDS</b> — safety data sheet.</li><li><b>Product insert</b> and <b>stability report</b>.</li><li>Lot numbers, manufacture and expiry dates for everything in stock.</li></ul><button class="lnk sm" data-a="tab" data-v="inv">Open Inventory & documents →</button></div>
+  </div>
+  <div class="card"><div class="eyebrow">Ordering</div><h3>How ordering works</h3><ol class="steps5">${[["Build your order", "Enter quantities — prices update to the right tier as you type."], ["Submit", "Add your shipping details and any notes, then submit."], ["We confirm", "We review, add shipping and send your invoice."], ["We ship", "Your order ships with tracking and lot numbers."], ["Track it", "Follow status, tracking and lots under “Your orders”."]].map(([t, d], i) => h`<li><span class="fnum">${i + 1}</span><b>${t}</b><p class="faint sm">${d}</p></li>`)}</ol></div>
+  <div class="card"><div class="row between wrap"><div><div class="eyebrow">A–Z</div><h3>Compound guide</h3></div><input id="gq" class="search" placeholder="Search compounds…" value="${S.gq}"></div>
+  ${gq ? "" : h`<div class="az">${letters.map((l) => h`<a href="#az-${l}" data-a="az" data-v="${l}">${l}</a>`)}</div>`}
+  <div class="glist">${fams.map((f, i) => { const first = !gq && (i === 0 || fams[i - 1].name[0].toUpperCase() !== f.name[0].toUpperCase()); return h`<div class="gitem ${S.gopen[f.key] ? "open" : ""}" id="${first ? "az-" + f.name[0].toUpperCase() : ""}"><div class="g-${f.key}" id="g-${f.key}"></div><div class="row between wrap"><div class="grow"><b class="famname">${f.name}</b> <span class="ctag">${f.cat}</span><p class="faint sm">${G().fam[f.key] || ""}</p><div class="fchips">${f.items.map((p) => h`<span class="fpill f-${fmtShort(p.f).split(" ")[0].toLowerCase()}">${fmtShort(p.f)} ${famStrength(p.n)}</span>`)}</div></div><button class="btn sm" data-a="orderThis" data-v="${f.name}">Shop ${f.name}</button></div></div>`; })}${fams.length ? "" : h`<p class="faint">No compounds match.</p>`}</div></div>
+  <div class="card"><div class="eyebrow">FAQ</div><h3>Common questions</h3>${faq.map(([q, a]) => h`<details class="faq"><summary>${q}</summary><p class="dim">${a}</p></details>`)}</div>
+  <p class="faint sm disclaimer">${P.note || ""} This guide describes our catalog for general information only and is not medical advice.</p></div>`;
+}
+
 function shop() {
-  const q = S.q.toLowerCase(), fs = ["All", ...new Set(P.products.map((p) => p.f))];
-  const list = P.products.filter((p) => (S.f === "All" || p.f === S.f) && (!q || (p.n + " " + p.c).toLowerCase().includes(q)));
-  const cats = [...new Set(list.map((p) => p.c))], c = calc(), a = P.account, s = (a && a.shipTo) || {};
-  return h`<div class="shop"><section><div class="row wrap tools"><div class="chips">${fs.map((f) => h`<button class="chip ${S.f === f ? "on" : ""}" data-a="f" data-v="${f}">${f}</button>`)}</div><input id="pq" class="search" placeholder="Search ${P.products.length} products…" value="${S.q}"></div>
-  <p class="faint sm tiernote">Prices drop automatically as quantity goes up: ${P.tiers.map((t) => int(t) + "+").join(" · ")} units per product.${a && a.discount ? h` Your <b class="gold">account pricing</b> is already applied.` : ""}</p>
-  ${cats.map((cat) => h`<h3 class="cat">${cat}</h3><div class="plist">${list.filter((p) => p.c === cat).map((p) => { const l = S.cart[p.id], qty = l ? l.qty : 0, ti = tierIdx(Math.max(1, qty), P.tiers); return h`<div class="prow ${qty ? "in" : ""}"><div class="grow"><div class="pn">${p.n}</div><div class="faint sm">${p.f} · <button class="lnk" data-a="breaks" data-id="${p.id}">${S.open[p.id] ? "hide price breaks" : "price breaks"}</button>${p.inv ? h` · <button class="lnk" data-a="inv" data-id="${"s" + p.id}">${S.inv["s" + p.id] ? "hide lots & documents" : "lots & documents"}</button>` : ""}</div>${p.inv ? h`<div class="stkline">${stockBadge(p.inv)}</div>` : ""}${S.open[p.id] || qty ? h`<div class="breaks">${P.tiers.map((t, i) => h`<span class="${qty && i === ti ? "on" : ""}"><i>${int(t)}+</i><b class="num">${money(p.p[i])}</b></span>`)}</div>` : ""}</div><div class="pp"><div class="num pu">${money(price(p, qty))}</div><div class="faint sm">${qty ? "per unit" : "from " + money(p.p[6])}</div></div><input class="qty num" type="number" min="0" inputmode="numeric" placeholder="Qty" data-qty="${p.id}" value="${qty || ""}" aria-label="Quantity for ${p.n}">${S.inv["s" + p.id] ? invPanel("s" + p.id, p.inv) : ""}</div>`; })}</div>`)}${list.length ? "" : h`<div class="card empty">No products match.</div>`}</section>
+  const c = calc(), a = P.account, s = (a && a.shipTo) || {}, fl = shopFamilies(), q = S.q.trim().toLowerCase();
+  const cats = [...new Set(famsAll().map((f) => f.cat))].sort((x, y) => catRank(x) - catRank(y));
+  const shown = fl.filter((f) => S.cat === "All" || f.cat === S.cat);
+  const nUnits = shown.reduce((n, f) => n + f.items.length, 0);
+  return h`<div class="shop"><section>
+  <div class="row wrap tools"><input id="pq" class="search" placeholder="Search compound, strength or category…" value="${S.q}"><div class="chips">${["All", "Vials", "Nasal sprays", "Oral sprays", "Capsules"].map((f) => h`<button class="chip ${S.f === f ? "on" : ""}" data-a="f" data-v="${f}">${f}</button>`)}</div><button class="chip tog ${S.stk ? "on" : ""}" data-a="stk">In stock only</button></div>
+  <nav class="catbar" aria-label="Categories"><button class="cchip ${S.cat === "All" ? "on" : ""}" data-a="cat" data-v="All">All<span class="num">${fl.length}</span></button>${cats.map((ct) => { const n = fl.filter((f) => f.cat === ct).length; return h`<button class="cchip ${S.cat === ct ? "on" : ""} ${n ? "" : "none"}" data-a="cat" data-v="${ct}">${ct}<span class="num">${n}</span></button>`; })}</nav>
+  <p class="faint sm tiernote">Prices drop automatically as quantity goes up (${P.tiers.map((t) => int(t) + "+").join(" · ")} units per product).${a && a.discount ? h` Your <b class="gold">account pricing</b> is already applied.` : ""} Not sure what to pick? <button class="lnk" data-a="tab" data-v="learn">Educate me</button></p>
+  ${shown.length ? cats.filter((ct) => shown.some((f) => f.cat === ct)).map((ct) => h`<div class="catsec"><div class="cathead"><h3 class="cat">${ct}</h3>${G().cats[ct] ? h`<p class="faint sm">${G().cats[ct]}</p>` : ""}</div>${shown.filter((f) => f.cat === ct).map(famCard)}</div>`) : h`<div class="card empty">No products match${q ? h` “${S.q}”` : ""}. <button class="lnk" data-a="clearf">Clear filters</button></div>`}
+  <p class="faint sm">${nUnits} products in ${shown.length} compounds</p></section>
   <aside class="cart card" id="cart"><h2>Your order</h2>${c.lines.length ? h`<div class="clines">${c.lines.map((x) => h`<div class="cline"><div class="row between"><b>${x.p.n}</b><button class="lnk faint" data-a="rm" data-id="${x.id}" aria-label="Remove">×</button></div><div class="faint sm">${x.p.f} · ${int(x.l.qty)} × ${money(x.unit + x.k.per)}</div><div class="row between" style="margin-top:6px"><select data-pkg="${x.id}" aria-label="Packaging">${Object.keys(P.pack).map((k) => h`<option value="${k}" ${x.l.pkg === k ? raw("selected") : ""}>${P.pack[k].name}${P.pack[k].per ? " +" + money(P.pack[k].per) + "/unit" : ""}</option>`)}</select><span class="num nowrap">${money(x.tot)}</span></div>${x.su ? h`<div class="faint sm">+ ${money(x.su)} one-time setup${x.k.waive ? " (waived at " + x.k.waive + "+ units)" : ""}</div>` : ""}${x.p.inv && x.l.qty > x.p.inv.q ? h`<div class="stkwarn sm">${x.p.inv.q > 0 ? "Only " + int(x.p.inv.q) + " in stock right now" : "Currently out of stock"} — we'll confirm the lead time when we confirm your order.</div>` : ""}</div>`)}</div>
   <div class="tot"><div><span>${int(c.units)} units</span><span class="num">${money(c.sub)}</span></div>${c.setup ? h`<div><span>Setup fees</span><span class="num">${money(c.setup)}</span></div>` : ""}<div class="g"><span>Estimated total</span><span class="num">${money(c.total)}</span></div><div class="faint sm"><span>Shipping is added when your order is confirmed.</span></div></div>
   <div class="stack cform">${a ? "" : h`<h3>Your details</h3><div class="grid g2">${fin("cname", "Your name *", "", 'autocomplete="name"')}${fin("company", "Company", "", 'autocomplete="organization"')}${fin("email", "Email *", "", 'type="email" autocomplete="email"')}${fin("phone", "Phone", "", 'autocomplete="tel"')}</div>`}<h3>Ship to</h3>${fin("sname", "Recipient / company", s.name || (a ? a.company || a.name : ""))}${fin("line1", "Address *", s.line1, 'autocomplete="address-line1"')}${fin("line2", "Suite / unit", s.line2)}<div class="grid g3">${fin("city", "City *", s.city)}${fin("state", "State", s.state)}${fin("zip", "ZIP", s.zip)}</div>${fin("ref", "Your PO / reference number (optional)", "")}<label class="f"><span>Notes (optional)</span><textarea data-f="notes" placeholder="Label artwork, timing, special instructions…">${fv("notes")}</textarea></label><input data-f="hp" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true"><button class="btn pri big" data-a="submit" ${S.busy ? raw("disabled") : ""}>${S.busy ? "Sending…" : "Submit order"}</button><p class="faint sm">${P.note}</p></div>` : h`<p class="dim" style="margin-top:8px">Enter a quantity next to any product to start your order.</p>`}</aside></div>
@@ -75,7 +149,7 @@ function rOrder() {
   const a = P.account;
   if (S.done) { app().innerHTML = h`${top("Wholesale ordering")}<div class="pwrap"><div class="card okcard"><div class="check">✓</div><h1>Order ${S.done.num} received</h1><p class="dim">Thank you${a ? ", " + (a.name || a.company) : ""}. We'll review and confirm it shortly. Estimated total <b class="num">${money(S.done.total)}</b> before shipping.</p>${S.done.link ? h`<div class="linkbox mono">${location.origin + S.done.link}</div><p class="faint sm">This is your private link. Save it to track this order and reorder without re-entering your details.</p><div class="row" style="justify-content:center"><a class="btn pri" href="${S.done.link}">Open my order page</a></div>` : h`<div class="row" style="justify-content:center"><button class="btn pri" data-a="tab" data-v="hist">Track this order</button><button class="btn" data-a="tab" data-v="shop">Place another</button></div>`}</div></div>`.s; return; }
   const ae = document.activeElement, fid = ae && (ae.id || (ae.dataset.qty && "q-" + ae.dataset.qty));
-  app().innerHTML = h`${top("Wholesale ordering", a ? h`<span class="dim who">${a.company || a.name}</span>` : "")}<div class="pwrap"><div class="phero"><h1>${S.tab === "shop" ? (a ? "Build your order" : "Start a wholesale order") : S.tab === "inv" ? "Inventory & documents" : "Your orders"}</h1><div class="chips"><button class="chip ${S.tab === "shop" ? "on" : ""}" data-a="tab" data-v="shop">Place an order</button><button class="chip ${S.tab === "inv" ? "on" : ""}" data-a="tab" data-v="inv">Inventory & documents</button>${a ? h`<button class="chip ${S.tab === "hist" ? "on" : ""}" data-a="tab" data-v="hist">Your orders <span class="num">${P.orders.length}</span></button>` : ""}</div></div>${S.tab === "shop" ? shop() : S.tab === "inv" ? invView() : history()}<footer class="pfoot faint sm">${P.brand.name}${P.brand.email ? h` · <a href="mailto:${P.brand.email}">${P.brand.email}</a>` : ""}${P.brand.site ? " · " + P.brand.site : ""}</footer></div>`.s;
+  app().innerHTML = h`${top("Wholesale ordering", a ? h`<span class="dim who">${a.company || a.name}</span>` : "")}<div class="pwrap"><div class="phero"><h1>${S.tab === "shop" ? (a ? "Build your order" : "Start a wholesale order") : S.tab === "inv" ? "Inventory & documents" : S.tab === "learn" ? "Educate me" : "Your orders"}</h1><div class="chips"><button class="chip ${S.tab === "shop" ? "on" : ""}" data-a="tab" data-v="shop">Place an order</button>${G().on !== false ? h`<button class="chip ${S.tab === "learn" ? "on" : ""}" data-a="tab" data-v="learn">Educate me</button>` : ""}<button class="chip ${S.tab === "inv" ? "on" : ""}" data-a="tab" data-v="inv">Inventory & documents</button>${a ? h`<button class="chip ${S.tab === "hist" ? "on" : ""}" data-a="tab" data-v="hist">Your orders <span class="num">${P.orders.length}</span></button>` : ""}</div></div>${S.tab === "shop" ? shop() : S.tab === "inv" ? invView() : S.tab === "learn" ? learnView() : history()}<footer class="pfoot faint sm">${P.brand.name}${P.brand.email ? h` · <a href="mailto:${P.brand.email}">${P.brand.email}</a>` : ""}${P.brand.site ? " · " + P.brand.site : ""}</footer></div>`.s;
   if (fid) { const e = fid.startsWith("q-") ? $(`[data-qty="${fid.slice(2)}"]`) : document.getElementById(fid); if (e) { e.focus(); try { const n = e.value.length; e.setSelectionRange(n, n); } catch {} } }
 }
 async function submit() {
@@ -86,7 +160,7 @@ async function submit() {
   try {
     const r = await api(`/api/p/${TOKEN}/order`, { items: c.lines.map((x) => ({ pid: x.id, qty: x.l.qty, pkg: x.l.pkg })), shipTo: { name: f.sname, line1: f.line1, line2: f.line2, city: f.city, state: f.state, zip: f.zip }, contact: { name: f.cname, company: f.company, email: f.email, phone: f.phone }, ref: f.ref, notes: f.notes, hp: f.hp });
     S.done = r; S.cart = {}; S.form = null;
-    if (P.account) P = await api("/api/p/" + TOKEN);
+    if (P.account) { P = await api("/api/p/" + TOKEN); FAMS = null; }
   } catch (e) { toast(e.message, true); }
   S.busy = false; rOrder(); window.scrollTo(0, 0);
 }
@@ -115,7 +189,16 @@ const ACT = {
   allLots: (d) => { keep(); S.all[d.id] = !S.all[d.id]; rOrder(); },
   if: (d) => { S.if = d.v; rOrder(); },
   is: (d) => { S.is = d.v; rOrder(); },
-  orderThis: (d) => { S.tab = "shop"; S.q = d.v; S.f = "All"; rOrder(); window.scrollTo(0, 0); },
+  orderThis: (d) => { keep(); S.tab = "shop"; S.q = d.v; S.f = "All"; S.cat = "All"; S.stk = false; rOrder(); window.scrollTo(0, 0); },
+  cat: (d) => { keep(); S.cat = d.v; rOrder(); },
+  stk: () => { keep(); S.stk = !S.stk; rOrder(); },
+  clearf: () => { keep(); S.q = ""; S.f = "All"; S.cat = "All"; S.stk = false; rOrder(); },
+  learnFam: (d) => { keep(); S.tab = "learn"; S.gq = ""; rOrder(); const e = document.getElementById("g-" + d.k); if (e) { e.parentElement.classList.add("flash"); e.parentElement.scrollIntoView({ behavior: "smooth", block: "center" }); } },
+  fdGoal: (d) => { keep(); S.fd.goal = d.v; rOrder(); const r = $(".fres"); if (r) r.scrollIntoView({ behavior: "smooth", block: "start" }); },
+  fdFmt: (d) => { keep(); S.fd.fmt = d.v; rOrder(); },
+  fdSize: (d) => { keep(); S.fd.size = Number(d.v); rOrder(); },
+  shopFmt: (d) => { keep(); S.tab = "shop"; S.f = d.v; S.cat = "All"; S.q = ""; rOrder(); window.scrollTo(0, 0); },
+  az: (d) => { const e = document.getElementById("az-" + d.v); if (e) e.scrollIntoView({ behavior: "smooth", block: "start" }); },
   rm: (d) => { keep(); delete S.cart[d.id]; rOrder(); },
   submit, print: () => window.print(),
   mack: () => mpost({ ack: true, by: $("#m-by").value }, "Acknowledged — thank you"),
@@ -124,7 +207,7 @@ const ACT = {
   mship: () => { if (!$("#m-track").value.trim()) return toast("Enter a tracking number.", true); mpost({ status: "shipped", carrier: $("#m-carrier").value, tracking: $("#m-track").value, lines: lotsNow(), expected: $("#m-exp").value }, "Marked shipped"); },
 };
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-a]"); if (b && ACT[b.dataset.a]) { e.preventDefault(); ACT[b.dataset.a](b.dataset); } });
-document.addEventListener("input", (e) => { const t = e.target; if (t.id === "pq") { keep(); S.q = t.value; rOrder(); } else if (t.id === "iq") { S.iq = t.value; rOrder(); } });
+document.addEventListener("input", (e) => { const t = e.target; if (t.id === "pq") { keep(); S.q = t.value; rOrder(); } else if (t.id === "iq") { S.iq = t.value; rOrder(); } else if (t.id === "gq") { S.gq = t.value; rOrder(); } });
 document.addEventListener("change", (e) => {
   const d = e.target.dataset;
   if (d.qty) { keep(); const q = Math.min(1e6, Math.max(0, Math.floor(Number(e.target.value) || 0))); if (q) S.cart[d.qty] = { qty: q, pkg: S.cart[d.qty]?.pkg || "unlabeled" }; else delete S.cart[d.qty]; rOrder(); }

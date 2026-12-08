@@ -1,7 +1,7 @@
 let D = null;
 const V = { view: "overview", open: null, modal: null, oFilter: "open", oq: "", poOff: {}, poExtra: {}, poDisc: null, poTier: null, money: "recv", tq: "", cq: "", cf: "All", aq: "" };
-const NAV = [["overview", "Overview"], ["orders", "Orders"], ["purchasing", "Purchasing"], ["accounts", "Accounts & links"], ["money", "Money"], ["trace", "Traceability"], ["catalog", "Catalog"], ["settings", "Settings"]];
-const ICON = { overview: "M3 12l9-8 9 8M5 10v10h14V10", orders: "M4 6h16M4 12h16M4 18h10", purchasing: "M3 7l9-4 9 4-9 4-9-4zm0 5l9 4 9-4M3 17l9 4 9-4", accounts: "M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1m2 7a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1", money: "M12 3v18M17 7H9.5a2.5 2.5 0 000 5h5a2.5 2.5 0 010 5H6", trace: "M3 12a2 2 0 104 0 2 2 0 00-4 0zm7 0a2 2 0 104 0 2 2 0 00-4 0zm7 0a2 2 0 104 0 2 2 0 00-4 0zM7 12h3m4 0h3", catalog: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", settings: "M12 9a3 3 0 100 6 3 3 0 000-6zm8 3l2-1-2-4-2 1-2-1V4h-4v3l-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1v3h4v-3l2-1 2 1 2-4-2-1z" };
+const NAV = [["overview", "Overview"], ["orders", "Orders"], ["purchasing", "Purchasing"], ["accounts", "Accounts & links"], ["money", "Money"], ["trace", "Traceability"], ["catalog", "Catalog"], ["guide", "Client guide"], ["settings", "Settings"]];
+const ICON = { guide: "M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2zm0 0v16M8 7h7M8 11h5", overview: "M3 12l9-8 9 8M5 10v10h14V10", orders: "M4 6h16M4 12h16M4 18h10", purchasing: "M3 7l9-4 9 4-9 4-9-4zm0 5l9 4 9-4M3 17l9 4 9-4", accounts: "M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1m2 7a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1", money: "M12 3v18M17 7H9.5a2.5 2.5 0 000 5h5a2.5 2.5 0 010 5H6", trace: "M3 12a2 2 0 104 0 2 2 0 00-4 0zm7 0a2 2 0 104 0 2 2 0 00-4 0zm7 0a2 2 0 104 0 2 2 0 00-4 0zM7 12h3m4 0h3", catalog: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", settings: "M12 9a3 3 0 100 6 3 3 0 000-6zm8 3l2-1-2-4-2 1-2-1V4h-4v3l-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1v3h4v-3l2-1 2 1 2-4-2-1z" };
 const svg = (k) => h`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${ICON[k]}"/></svg>`;
 
 // ---------- derived ----------
@@ -237,6 +237,12 @@ A.userInvite = () => { const name = val("tm-name"); act("user.invite", { name, e
 A.userReinvite = (d) => act("user.reinvite", { id: d.id }, "New link created — copy it and send it");
 A.userRemove = (d) => confirm("Remove " + d.n + " from the team? They'll be signed out right away.") && act("user.remove", { id: d.id }, d.n + " removed");
 A.userSelf = () => act("user.self", { name: val("me-name"), email: val("me-email") }, "Your details are saved");
+A.gSave = () => {
+  const x = { on: val("g-on"), cats: {}, fam: {} };
+  $$("[data-gmap]").forEach((t) => (x[t.dataset.gmap][t.dataset.gk] = t.value.trim()));
+  act("guide.save", { g: x }, "Guide saved — live on every order link");
+};
+A.gReset = (d) => { const t = $(`[data-gmap="${d.map}"][data-gk="${CSS.escape(d.k)}"]`); if (t) t.value = D.guideDefaults[d.map][d.k] || ""; };
 A.invSync = async () => { toast("Syncing inventory…"); try { D = await api("/api/inv/sync", {}); render(); toast(D.inv.err ? "Sync failed: " + D.inv.err : "Inventory synced · " + D.inv.count + " items", !!D.inv.err); } catch (e) { toast(e.message, true); } };
 A.invAdd = (d) => { const x = D.inv.extra[Number(d.i)], f = /vial/i.test(x.form) ? "10mL Vial" : /cap/i.test(x.form) ? "Capsule Bottle" : "15mL Nasal Spray"; V.modal = { t: "prod", p: { n: x.name.replace(/\//g, " / ") + " – " + x.dose.replace(/\//g, " / "), f, c: "", cost: [0, 0, 0], cx: [null, null, null], w: [0, 0, 0, 0, 0, 0, 0], on: true } }; render(); };
 A.poTier = (d) => { V.poTier = d.v === "auto" ? "auto" : Number(d.v); render(); };
@@ -319,6 +325,18 @@ function teamCard() {
   <div class="row">${u.invite ? h`<button class="btn sm pri" data-a="copy" data-text="${invUrl(u)}" data-msg="Invite link copied">Copy invite link</button><a class="btn sm" href="${mail(u)}">Email it</a>` : u.role !== "owner" ? h`<button class="btn sm ghost" data-a="userReinvite" data-id="${u.id}" title="Make a new link so they can set a new password">${u.pending ? "New invite link" : "Password reset link"}</button>` : ""}${u.role !== "owner" && u.id !== me.id ? h`<button class="btn sm ghost danger" data-a="userRemove" data-id="${u.id}" data-n="${u.name}">Remove</button>` : ""}</div></div>`)}</div>
   <div class="addtm">${fld("tm-name", "Name", "", 'placeholder="Full name"')}${fld("tm-email", "Email", "", 'type="email" placeholder="name@company.com"')}<button class="btn pri" data-a="userInvite">Add to team</button></div>
   <details${!me.email ? raw(" open") : ""}><summary class="sm">Your account details</summary><div class="grid g2" style="margin-top:10px">${fld("me-name", "Your name", me.name)}${fld("me-email", "Your sign-in email", me.email, 'type="email"')}</div><button class="btn sm" data-a="userSelf" style="margin-top:10px">Save my details</button></details></div>`;
+}
+function vGuide() {
+  const g = D.settings.guide || {}, defs = D.guideDefaults, cur = (map, k) => ((g[map] || {})[k] ?? defs[map][k] ?? "");
+  const fams = buildFamilies(D.products.filter((p) => p.on), defs.capCat), cats = [...new Set(fams.map((f) => f.cat))].sort((a, b) => catRank(a) - catRank(b));
+  const area = (map, k, rows) => { const d = defs[map][k] || "", changed = ((g[map] || {})[k] ?? d) !== d; return h`<div class="gfield"><textarea data-gmap="${map}" data-gk="${k}" rows="${rows || 2}" placeholder="${d || "No description — add one"}">${cur(map, k)}</textarea>${changed ? h`<button class="lnk sm faint" data-a="gReset" data-map="${map}" data-k="${k}">reset to default</button>` : ""}</div>`; };
+  return h`${head("Client guide", "The “Educate me” tab and the descriptions shown on every order link. Edit any line — clients see the change right away after you save.", h`<a class="btn" href="${link("/wholesale")}" target="_blank" rel="noopener">Preview on a link</a><button class="btn pri" data-a="gSave">Save guide</button>`)}
+  <div class="card row between wrap"><label class="row"><input type="checkbox" id="g-on" ${g.on !== false ? raw("checked") : ""}> <span>Show the <b>Educate me</b> tab on order links</span></label><span class="faint sm">Keep descriptions factual. Avoid health claims or dosing instructions.</span></div>
+  <div class="sec"><h2>Category intros</h2><span class="faint sm">Shown at the top of each category and in the product finder</span></div>
+  <div class="card stack">${cats.map((c) => h`<div class="grow"><div class="eyebrow" style="margin-bottom:6px">${c}</div>${area("cats", c)}</div>`)}</div>
+  <div class="sec"><h2>Compound descriptions</h2><span class="faint sm">${fams.length} compounds · shown on each product card and in the A–Z guide</span></div>
+  ${cats.map((c) => h`<div class="card stack gcat"><h3>${c}</h3>${fams.filter((f) => f.cat === c).map((f) => h`<div class="gfam"><div class="gfl"><b>${f.name}</b><div class="faint sm">${f.items.map((p) => fmtShort(p.f) + " " + famStrength(p.n)).join(" · ")}</div></div>${area("fam", f.key)}</div>`)}</div>`)}
+  <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn pri" data-a="gSave">Save guide</button></div>`;
 }
 function vSettings() {
   const s = D.settings, c = s.company, m = s.mfr;
@@ -448,7 +466,7 @@ function mDoc() {
 function render() {
   if (!D) return;
   const ae = document.activeElement, fid = ae && ae.id, sel = fid && ae.selectionStart;
-  const views = { overview: vOverview, orders: vOrders, purchasing: vPurchasing, accounts: vAccounts, money: vMoney, trace: vTrace, catalog: vCatalog, settings: vSettings };
+  const views = { overview: vOverview, orders: vOrders, purchasing: vPurchasing, accounts: vAccounts, money: vMoney, trace: vTrace, catalog: vCatalog, guide: vGuide, settings: vSettings };
   const badge = { orders: D.orders.filter((o) => o.status === "new").length, purchasing: needsPO().length, accounts: D.accounts.filter((a) => a.pending).length };
   const sy = $("#drawer .dbody")?.scrollTop;
   $("#app").innerHTML = h`<aside class="side"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><nav class="nav">${NAV.map(([k, l]) => h`<button class="${V.view === k ? "on" : ""}" data-a="nav" data-v="${k}">${svg(k)}<span>${l}</span>${badge[k] ? h`<i class="num">${badge[k]}</i>` : ""}</button>`)}</nav><div class="sidefoot faint sm">${D.me ? h`<div class="who"><b>${D.me.name || D.me.email}</b><span>${D.me.role === "owner" ? "Owner" : "Admin"}${D.users.length > 1 ? " · team of " + D.users.length : ""}</span></div>` : ""}${D.settings.company.site}</div></aside><main class="main">${(views[V.view] || vOverview)()}</main>

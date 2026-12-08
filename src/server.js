@@ -10,6 +10,8 @@ const SETUP_CODE = Bun.env.SETUP_CODE || "";
 const FILE = DIR + "/db.json";
 /*__PRICING__*/
 /*__INVENTORY__*/
+/*__FAMILY__*/
+/*__GUIDE__*/
 const DEFAULT_INV_URL = "https://protixa.netlify.app/.netlify/functions/inventory";
 const TIERS = SELL_TIERS;
 const PACK_COST0 = { mdwellness: { per: 0, setup: 0 }, clientlabel: { per: 0, setup: 0 }, custombottle: { per: 0, setup: 0 } };
@@ -44,11 +46,11 @@ let S;
 function seed() {
   const cat = JSON.parse(new TextDecoder().decode(gunzip(ASSETS.catalog)));
   return {
-    v: 6, auth: null, users: [], sessions: {}, ctr: { so: 1000, po: 2000 },
+    v: 7, auth: null, users: [], sessions: {}, ctr: { so: 1000, po: 2000 },
     settings: {
       company: { name: "MD Wellness", email: "support@mdwellness.com", phone: "", line1: "2278 Froude St", line2: "", city: "San Diego", state: "CA", zip: "92107", country: "USA", site: "mdwellness.com" },
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
-      terms: 0, publicLink: true, publicToken: tok(), base: "", poTier: 2, poDisc: 25, invUrl: DEFAULT_INV_URL, invNote: "All in-stock products come unlabeled.", webhook: "", moq: 25,
+      terms: 0, publicLink: true, publicToken: tok(), base: "", poTier: 2, poDisc: 25, invUrl: DEFAULT_INV_URL, invNote: "All in-stock products come unlabeled.", guide: { on: true, cats: {}, fam: {} }, webhook: "", moq: 25,
       invoiceNote: "All products are sold for research purposes only. Pricing valid for 30 days.",
       floor: PRICING_DEFAULTS.floor, proj: PRICING_DEFAULTS.proj, packCost: JSON.parse(JSON.stringify(PACK_COST0)),
     },
@@ -95,6 +97,10 @@ function migrate() {
     }
     delete S.auth;
     S.v = 6; save(); console.log("Migrated data to v6 (team accounts)");
+  }
+  if (S.v < 7) {
+    if (!S.settings.guide) S.settings.guide = { on: true, cats: {}, fam: {} };
+    S.v = 7; save(); console.log("Migrated data to v7 (client guide)");
   }
 }
 let lastBackup = "";
@@ -416,6 +422,13 @@ const ACT = {
     if (!email && me.role !== "owner") throw new E("Your email is needed to sign in.");
     me.name = str(b.name, 80) || me.name; me.email = email;
   },
+  "guide.save"(b) {
+    const x = b.g || {}, g = (S.settings.guide = S.settings.guide || { on: true, cats: {}, fam: {} });
+    if ("on" in x) g.on = !!x.on;
+    const keep = (src, defs) => { const out = {}; Object.keys(src || {}).slice(0, 300).forEach((k) => { const v = str(src[k], 600); if (v && v !== defs[k]) out[str(k, 80)] = v; }); return out; };
+    if (x.cats) g.cats = keep(x.cats, GUIDE_DEFAULTS.cats);
+    if (x.fam) g.fam = keep(x.fam, GUIDE_DEFAULTS.fam);
+  },
   "settings.rotatePublic"() { S.settings.publicToken = tok(); },
 };
 
@@ -456,14 +469,18 @@ function invAdmin() {
   const byPid = {}; Object.keys(map).forEach((pid) => { const its = map[pid].map((i) => INV.items[i]); byPid[pid] = { q: its.reduce((x, it) => x + it.qty, 0), lots: its.flatMap((it) => it.lots.map((l) => ({ code: l.code, exp: l.exp, qty: l.qty, d: it.desc }))) }; });
   return { at: INV.at, fetched: INV.fetched, err: INV.err, count: INV.items.length, byPid, extra: extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, desc: it.desc, qty: it.qty }; }) };
 }
-const adminState = (me) => ({ me: me ? pubUser(me) : null, users: S.users.map(pubUser), inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
+const adminState = (me) => ({ guideDefaults: GUIDE_DEFAULTS, me: me ? pubUser(me) : null, users: S.users.map(pubUser), inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
+function guideMerged() {
+  const g = S.settings.guide || {};
+  return { on: g.on !== false, cats: { ...GUIDE_DEFAULTS.cats, ...(g.cats || {}) }, fam: { ...GUIDE_DEFAULTS.fam, ...(g.fam || {}) }, capCat: GUIDE_DEFAULTS.capCat, pack: PACK };
+}
 function portalData(a) {
   const c = S.settings.company, ix = invIndex();
   return {
     brand: { name: c.name, email: c.email, phone: c.phone, site: c.site }, tiers: TIERS, pack: PACK, note: S.settings.invoiceNote,
     account: a ? { name: a.name, company: a.company, email: a.email, phone: a.phone, type: a.type, discount: !!(a.discount || (a.tierDisc || []).some((v) => v)), shipTo: a.shipTo } : null,
     products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: SELL_TIERS.map((_, i) => sellInfo(p, i, discFor(a, i), S.settings).price), inv: invFor((ix.map[p.id] || []).map((i) => INV.items[i])) })),
-    invAt: INV.at, invNote: S.settings.invNote,
+    invAt: INV.at, invNote: S.settings.invNote, guide: guideMerged(),
     invExtra: ix.extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, inv: invFor([it]) }; }),
     orders: a ? S.orders.filter((o) => o.accountId === a.id).slice(0, 40).map((o) => ({ num: o.num, created: o.created, status: o.status, ts: o.ts, total: o.total, paid: o.paid, units: o.units, ref: o.ref, carrier: o.carrier, tracking: o.tracking, items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.unit, per: i.per, setup: i.setup, pkg: i.pkg, lots: i.lots })), sub: o.sub, setup: o.setup, shipping: o.shipping, adjust: o.adjust })) : [],
   };

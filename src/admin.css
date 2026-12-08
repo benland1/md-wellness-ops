@@ -152,3 +152,6 @@ tr.off td{opacity:.45}
 .teamcard details summary{cursor:pointer;color:var(--gold)}
 @media(max-width:760px){.addtm{grid-template-columns:1fr}}
 .tm .grow{min-width:170px}
+.gfam{display:grid;grid-template-columns:240px 1fr;gap:16px;padding-top:12px;border-top:1px solid var(--line)}.gfam:first-of-type{border-top:0}
+.gfl b{color:var(--bone);font-weight:500}.gfield textarea{min-height:52px}.gfield .lnk{margin-top:4px}
+@media(max-width:900px){.gfam{grid-template-columns:1fr;gap:6px}}

@@ -1,0 +1,17 @@
+import { chromium } from "/opt/npm-tools/node_modules/playwright/index.mjs";
+const B="http://localhost:3111"; const b=await chromium.launch(); const pg=await (await b.newContext({viewport:{width:1440,height:1000}})).newPage();
+const errs=[]; pg.on("pageerror",e=>errs.push("PAGEERR "+e.message));
+await pg.goto(B+"/wholesale"); await pg.waitForSelector(".fam"); await pg.screenshot({path:"/tmp/z_shop.png"});
+await pg.click('.cchip:has-text("Healing")'); await pg.waitForTimeout(250); await pg.click('[data-a="f"][data-v="Nasal sprays"]'); await pg.waitForTimeout(250); await pg.screenshot({path:"/tmp/z_filter.png"});
+await pg.click('[data-a="tab"][data-v="learn"] >> nth=0'); await pg.waitForSelector(".finder"); await pg.screenshot({path:"/tmp/z_learn.png"});
+await pg.click('.opt:has-text("Metabolic")'); await pg.waitForTimeout(300); await pg.click('[data-a="fdFmt"][data-v="Vials"]'); await pg.waitForTimeout(200); await pg.click('[data-a="fdSize"][data-v="3"]'); await pg.waitForTimeout(300);
+await pg.fill('.fres [data-qty="v07"]',"300"); await pg.keyboard.press("Tab"); await pg.waitForTimeout(300);
+await pg.evaluate(()=>document.querySelector(".fres").scrollIntoView()); await pg.screenshot({path:"/tmp/z_finder.png"});
+await pg.evaluate(()=>document.querySelector(".lgrid").scrollIntoView()); await pg.screenshot({path:"/tmp/z_guide.png"});
+await pg.evaluate(()=>document.querySelector(".glist").scrollIntoView({block:"start"})); await pg.screenshot({path:"/tmp/z_az.png"});
+await pg.click('[data-a="tab"][data-v="shop"]'); await pg.waitForTimeout(300); const inCart=await pg.evaluate(()=>document.querySelector("#cart").innerText.includes("Retatrutide")); console.log("cart has finder item:",inCart);
+await pg.click('[data-a="learnFam"][data-k="bpc157"]').catch(async()=>{await pg.click('[data-a="clearf"]').catch(()=>{});}); await pg.waitForTimeout(800); await pg.screenshot({path:"/tmp/z_learnmore.png"});
+await pg.setViewportSize({width:390,height:844}); await pg.click('[data-a="tab"][data-v="shop"] >> nth=0'); await pg.waitForTimeout(300); await pg.screenshot({path:"/tmp/z_mobile.png"});
+const a=await b.newPage(); a.on("pageerror",e=>errs.push("ADMIN "+e.message)); await a.setViewportSize({width:1440,height:1000});
+await a.goto(B+"/admin"); await a.fill("#au-pw","longpassword1"); await a.click("button[type=submit]"); await a.waitForSelector(".board"); await a.click('.side [data-v="guide"]'); await a.waitForTimeout(300); await a.screenshot({path:"/tmp/z_admin.png"});
+console.log(errs.join("\n")||"no page errors"); await b.close();
