@@ -4,7 +4,7 @@ const COST_TIERS = [25, 250, 500, 1000, 2500, 5000];
 // Which manufacturer cost tier backs each wholesale tier. Conservative: 1+/10+/25+ are bought at the 25+ MOQ price,
 // 250+ (250–999 units) at the 250+ price even though 500+ might apply.
 const SELL_TO_COST = [0, 0, 0, 1, 3, 4, 5];
-const PRICING_DEFAULTS = { floor: 10, proj: 5 };
+const PRICING_DEFAULTS = { floor: 10, proj: 5, step: 3 };
 const rc = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const ceilc = (n) => Math.ceil(Math.round(n * 1e6) / 1e4) / 100;
 const tierAt = (qty, tiers) => { let i = 0; tiers.forEach((t, k) => { if (qty >= t) i = k; }); return i; };
@@ -27,6 +27,15 @@ function sellInfo(p, ti, disc, set) {
   let price = want, held = false;
   if (disc > 0 && want < Math.min(list, fl)) { price = Math.min(list, fl); held = true; }
   return { list, cost, floor: fl, want, price, held, listUnder, loss: list < cost, margin: price ? (price - cost) / price : 0, proj: projected(p, SELL_TO_COST[ti]) };
+}
+// Final wholesale price ladder for one product and account. After discounts and the margin floor, each smaller tier is
+// kept at least `step`% above the next larger tier, so buying more always pays even when deep discounts are held at the
+// floor. Applies only to tiers held at the floor; it only ever raises the smaller tiers (never past the undiscounted list price); larger tiers are untouched.
+function sellLadder(p, a, set) {
+  const info = SELL_TIERS.map((_, ti) => sellInfo(p, ti, discFor(a, ti), set)), out = info.map((x) => x.price), step = (set && set.step != null ? set.step : PRICING_DEFAULTS.step) / 100;
+  // Only tiers the floor is holding get the step — a discount you set on purpose is left alone.
+  if (step > 0) for (let i = out.length - 2; i >= 0; i--) { const want = ceilc(out[i + 1] * (1 + step)); if (info[i].held && out[i] < want) out[i] = Math.max(out[i], Math.min(rc(p.w[i]), want)); }
+  return out;
 }
 // Largest discount on a tier that keeps this product at or above the floor.
 const maxSafe = (p, ti, set) => { const i = sellInfo(p, ti, 0, set); return i.list > 0 ? Math.max(0, Math.floor((1 - i.floor / i.list) * 1000) / 10) : 0; };

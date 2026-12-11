@@ -52,7 +52,7 @@ function seed() {
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
       terms: 0, publicLink: true, publicToken: tok(), base: "", poTier: 2, poDisc: 25, invUrl: DEFAULT_INV_URL, invNote: "All in-stock products come unlabeled.", guide: { on: true, cats: {}, fam: {} }, webhook: "", moq: 25,
       invoiceNote: "All products are sold for research purposes only. Pricing valid for 30 days.",
-      floor: PRICING_DEFAULTS.floor, proj: PRICING_DEFAULTS.proj, packCost: JSON.parse(JSON.stringify(PACK_COST0)),
+      floor: PRICING_DEFAULTS.floor, proj: PRICING_DEFAULTS.proj, step: PRICING_DEFAULTS.step, packCost: JSON.parse(JSON.stringify(PACK_COST0)),
     },
     products: cat.P.map((p) => ({ id: p[0], f: cat.F[p[1]], c: cat.C[p[2]], n: p[3], cost: p.slice(4, 7), cx: [null, null, null], w: p.slice(7, 14), on: true })),
     accounts: [], orders: [], pos: [],
@@ -178,7 +178,7 @@ const acct = (id) => S.accounts.find((a) => a.id === id);
 const order = (id) => S.orders.find((o) => o.id === id);
 const po = (id) => S.pos.find((p) => p.id === id);
 const tierIdx = (qty, tiers) => { let i = 0; tiers.forEach((t, k) => { if (qty >= t) i = k; }); return i; };
-const priceFor = (p, qty, a) => { const ti = tierAt(qty, SELL_TIERS); return sellInfo(p, ti, discFor(a, ti), S.settings).price; };
+const priceFor = (p, qty, a) => sellLadder(p, a, S.settings)[tierAt(qty, SELL_TIERS)];
 const costFor = (p, qty) => costs(p, S.settings)[tierAt(qty, COST_TIERS)];
 let ACTOR = null;
 const ev = (doc, m) => { (doc.ev = doc.ev || []).push(ACTOR ? { t: now(), m, by: ACTOR } : { t: now(), m }); };
@@ -392,6 +392,7 @@ const ACT = {
     s.terms = Math.floor(num(x.terms, 0, 365)); s.moq = Math.floor(num(x.moq, 1, 1e5)); s.publicLink = !!x.publicLink;
     if ("floor" in x) s.floor = num(x.floor, 0, 60);
     if ("proj" in x) s.proj = num(x.proj, 0, 15);
+    if ("step" in x) s.step = num(x.step, 0, 25);
     if (x.packCost) Object.keys(PACK_COST0).forEach((k) => { s.packCost[k] = { per: r2(num(x.packCost[k]?.per, 0, 1e4)), setup: r2(num(x.packCost[k]?.setup, 0, 1e6)) }; });
     if ("invUrl" in x) { const iu = str(x.invUrl, 500); s.invUrl = /^https:\/\/[^\s"'<>]+$/.test(iu) ? iu : ""; }
     if ("invNote" in x) s.invNote = str(x.invNote, 300);
@@ -479,7 +480,7 @@ function portalData(a) {
   return {
     brand: { name: c.name, email: c.email, phone: c.phone, site: c.site }, tiers: TIERS, pack: PACK, note: S.settings.invoiceNote,
     account: a ? { name: a.name, company: a.company, email: a.email, phone: a.phone, type: a.type, discount: !!(a.discount || (a.tierDisc || []).some((v) => v)), shipTo: a.shipTo } : null,
-    products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: SELL_TIERS.map((_, i) => sellInfo(p, i, discFor(a, i), S.settings).price), inv: invFor((ix.map[p.id] || []).map((i) => INV.items[i])) })),
+    products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: sellLadder(p, a, S.settings), inv: invFor((ix.map[p.id] || []).map((i) => INV.items[i])) })),
     invAt: INV.at, invNote: S.settings.invNote, guide: guideMerged(),
     invExtra: ix.extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, inv: invFor([it]) }; }),
     orders: a ? S.orders.filter((o) => o.accountId === a.id).slice(0, 40).map((o) => ({ num: o.num, created: o.created, status: o.status, ts: o.ts, total: o.total, paid: o.paid, units: o.units, ref: o.ref, carrier: o.carrier, tracking: o.tracking, items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.unit, per: i.per, setup: i.setup, pkg: i.pkg, lots: i.lots })), sub: o.sub, setup: o.setup, shipping: o.shipping, adjust: o.adjust })) : [],
