@@ -21,20 +21,31 @@ const discFor = (a, ti) => { if (!a) return 0; const t = a.tierDisc; return t &&
 const floorPrice = (cost, floor) => ceilc(cost / (1 - Math.min(90, Math.max(0, floor)) / 100));
 // Price a product at a wholesale tier for a discount. A discount can never take the price below the margin floor
 // (cost ÷ (1 − floor)). If the list price itself is already under the floor, the discount is ignored for that tier.
+// Cost that discount protection measures against. Default: what you actually pay the manufacturer (your default PO
+// price tier less your extra discount). "sheet" = the more conservative quantity-based price-sheet cost.
+function protCost(p, ti, set) {
+  const c = costs(p, set);
+  if (set && set.protBasis === "sheet") return { cost: c[SELL_TO_COST[ti]], ci: SELL_TO_COST[ti] };
+  const t = set && set.poTier != null ? set.poTier : "auto", d = Number(set && set.poDisc) || 0;
+  const ci = t === "auto" ? SELL_TO_COST[ti] : Math.min(5, Math.max(0, Math.floor(Number(t)) || 0));
+  return { cost: rc(c[ci] * (1 - d / 100)), ci };
+}
 function sellInfo(p, ti, disc, set) {
-  const list = rc(p.w[ti]), cost = costs(p, set)[SELL_TO_COST[ti]], fl = floorPrice(cost, set.floor), want = rc(list * (1 - (disc || 0) / 100));
+  const pc = protCost(p, ti, set), list = rc(p.w[ti]), cost = pc.cost, fl = floorPrice(cost, set.floor), want = rc(list * (1 - (disc || 0) / 100));
   const listUnder = list < fl;
   let price = want, held = false;
   if (disc > 0 && want < Math.min(list, fl)) { price = Math.min(list, fl); held = true; }
-  return { list, cost, floor: fl, want, price, held, listUnder, loss: list < cost, margin: price ? (price - cost) / price : 0, proj: projected(p, SELL_TO_COST[ti]) };
+  return { list, cost, floor: fl, want, price, held, listUnder, loss: list < cost, margin: price ? (price - cost) / price : 0, proj: projected(p, pc.ci) };
 }
 // Final wholesale price ladder for one product and account. After discounts and the margin floor, each smaller tier is
 // kept at least `step`% above the next larger tier, so buying more always pays even when deep discounts are held at the
 // floor. Applies only to tiers held at the floor; it only ever raises the smaller tiers (never past the undiscounted list price); larger tiers are untouched.
 function sellLadder(p, a, set) {
   const info = SELL_TIERS.map((_, ti) => sellInfo(p, ti, discFor(a, ti), set)), out = info.map((x) => x.price), step = (set && set.step != null ? set.step : PRICING_DEFAULTS.step) / 100;
-  // Only tiers the floor is holding get the step — a discount you set on purpose is left alone.
-  if (step > 0) for (let i = out.length - 2; i >= 0; i--) { const want = ceilc(out[i + 1] * (1 + step)); if (info[i].held && out[i] < want) out[i] = Math.max(out[i], Math.min(rc(p.w[i]), want)); }
+  // Tiers the floor is holding get the step, and so does any smaller tier that would otherwise cost less than a larger
+  // one because of it. When nothing is held, deliberate per-tier discounts are left exactly as set.
+  let below = false;
+  if (step > 0) for (let i = out.length - 2; i >= 0; i--) { below = below || info[i + 1].held; const want = ceilc(out[i + 1] * (1 + step)); if ((info[i].held || below) && out[i] < want) out[i] = Math.max(out[i], Math.min(rc(p.w[i]), want)); }
   return out;
 }
 // Largest discount on a tier that keeps this product at or above the floor.

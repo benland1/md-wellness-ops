@@ -393,6 +393,7 @@ const ACT = {
     if ("floor" in x) s.floor = num(x.floor, 0, 60);
     if ("proj" in x) s.proj = num(x.proj, 0, 15);
     if ("step" in x) s.step = num(x.step, 0, 25);
+    if ("protBasis" in x) s.protBasis = x.protBasis === "sheet" ? "sheet" : "po";
     if (x.packCost) Object.keys(PACK_COST0).forEach((k) => { s.packCost[k] = { per: r2(num(x.packCost[k]?.per, 0, 1e4)), setup: r2(num(x.packCost[k]?.setup, 0, 1e6)) }; });
     if ("invUrl" in x) { const iu = str(x.invUrl, 500); s.invUrl = /^https:\/\/[^\s"'<>]+$/.test(iu) ? iu : ""; }
     if ("invNote" in x) s.invNote = str(x.invNote, 300);
