@@ -10,7 +10,7 @@ const dt = (s) => (s ? new Date(s.length === 10 ? s + "T12:00:00" : s).toLocaleD
 const dty = (s) => (s ? new Date(s.length === 10 ? s + "T12:00:00" : s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "");
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const O_FLOW = ["new", "confirmed", "ordered", "received", "shipped", "delivered"];
-const O_LABEL = { new: "Submitted", confirmed: "Confirmed", ordered: "In production", received: "Ready to ship", shipped: "Shipped", delivered: "Delivered", cancelled: "Cancelled" };
+const O_LABEL = { partner: "With partner", new: "Submitted", confirmed: "Confirmed", ordered: "In production", received: "Ready to ship", shipped: "Shipped", delivered: "Delivered", cancelled: "Cancelled" };
 const P_FLOW = ["draft", "sent", "confirmed", "production", "shipped", "received"];
 const P_LABEL = { draft: "Draft", sent: "Sent", confirmed: "Confirmed", production: "In production", shipped: "In transit", received: "Received", cancelled: "Cancelled" };
 const pill = (st, label) => h`<span class="pill st-${st}">${label}</span>`;

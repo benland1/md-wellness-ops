@@ -46,7 +46,7 @@ let S;
 function seed() {
   const cat = JSON.parse(new TextDecoder().decode(gunzip(ASSETS.catalog)));
   return {
-    v: 7, auth: null, users: [], sessions: {}, ctr: { so: 1000, po: 2000 },
+    v: 8, auth: null, users: [], sessions: {}, custs: [], ctr: { so: 1000, po: 2000 },
     settings: {
       company: { name: "MD Wellness", email: "support@mdwellness.com", phone: "", line1: "2278 Froude St", line2: "", city: "San Diego", state: "CA", zip: "92107", country: "USA", site: "mdwellness.com" },
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
@@ -101,6 +101,10 @@ function migrate() {
   if (S.v < 7) {
     if (!S.settings.guide) S.settings.guide = { on: true, cats: {}, fam: {} };
     S.v = 7; save(); console.log("Migrated data to v7 (client guide)");
+  }
+  if (S.v < 8) {
+    S.custs = S.custs || [];
+    S.v = 8; save(); console.log("Migrated data to v8 (partner customer links)");
   }
 }
 let lastBackup = "";
@@ -298,6 +302,37 @@ function addPay(doc, b) {
   doc.pay.push({ id: rid(4), date: str(b.date, 10) || now().slice(0, 10), amount, method: str(b.method, 30), ref: str(b.ref, 80) });
   ev(doc, `Payment recorded: $${amount.toFixed(2)}${b.method ? " via " + str(b.method, 30) : ""}`);
 }
+// ---------- partner (reseller) customers ----------
+// A partner account can create links for its own customers. Customers see prices between the partner's own price
+// (never lower) and the list price; their orders are billed to the partner and wait for the partner's review.
+const custByKey = (t) => S.custs.find((c) => c.active && c.code && linkKey(c) === t);
+const custParent = (c) => S.accounts.find((a) => a.id === c.parentId && a.active && a.reseller);
+function custLadder(p, c, parent) { const mine = sellLadder(p, { discount: c.disc }, S.settings), floor = sellLadder(p, parent, S.settings); return mine.map((v, i) => Math.max(v, floor[i])); }
+function custTotals(o) {
+  let sub = 0; o.items.forEach((i) => { if (i.cu == null) i.cu = i.unit; sub += (i.cu + i.per) * i.qty; });
+  o.csub = r2(sub); o.ctotal = r2(sub + o.setup);
+}
+function createCustOrder(c, parent, b) {
+  const o = createOrder(parent, b, "customer", false);
+  o.items.forEach((it) => { const p = prod(it.pid); it.cu = it.cu0 = custLadder(p, c, parent)[tierAt(it.qty, SELL_TIERS)]; });
+  o.status = "partner"; o.ts = { partner: now() }; o.ev = [];
+  o.cust = { id: c.id, name: c.name, company: c.company, email: c.email, phone: c.phone };
+  custTotals(o);
+  ev(o, `Submitted by ${c.company || c.name} through ${parent.company || parent.name}'s customer link — waiting for partner review`);
+  return o;
+}
+const partnerOrderView = (o) => ({ id: o.id, num: o.num, created: o.created, status: o.status, ts: o.ts, cust: o.cust, shipTo: o.shipTo, notes: o.notes, ref: o.ref, carrier: o.carrier, tracking: o.tracking, total: o.total, ctotal: o.ctotal, setup: o.setup, units: o.units, pnote: o.pnote || "",
+  items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.unit, per: i.per, setup: i.setup, pkg: i.pkg, cu: i.cu, cu0: i.cu0, lots: i.lots })) });
+function partnerData(a) {
+  const mine = S.orders.filter((o) => o.accountId === a.id && o.cust);
+  return {
+    custs: S.custs.filter((c) => c.parentId === a.id).map((c) => ({ id: c.id, name: c.name, company: c.company, email: c.email, phone: c.phone, disc: c.disc, active: c.active, shipTo: c.shipTo, link: "/" + linkKey(c), orders: mine.filter((o) => o.cust.id === c.id).length, created: c.created })),
+    orders: mine.slice(0, 80).map(partnerOrderView),
+  };
+}
+// What a customer sees about their own order: their own prices only, never the partner's or ours.
+const custOrderView = (o) => ({ num: o.num, created: o.created, status: o.status === "partner" ? "new" : o.status, ts: o.status === "partner" ? { new: o.ts.partner } : o.ts, total: o.ctotal, paid: null, units: o.units, ref: o.ref, carrier: o.carrier, tracking: o.tracking,
+  items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.cu, per: i.per, setup: i.setup, pkg: i.pkg, lots: i.lots })), sub: o.csub, setup: o.setup, shipping: 0, adjust: 0 });
 function hook(o, a) {
   const u = S.settings.webhook;
   if (!u || !/^https:\/\//.test(u)) return;
@@ -313,9 +348,11 @@ const ACT = {
     if (!a) { a = { id: rid(), token: tok(), code: code(), created: now(), active: true }; S.accounts.unshift(a); }
     if (!str(x.name) && !str(x.company)) throw new E("Give the account a name or company.");
     Object.assign(a, { name: str(x.name), company: str(x.company), email: str(x.email).toLowerCase(), phone: str(x.phone, 40), type: ["client", "partner", "vendor"].includes(x.type) ? x.type : "client", discount: num(x.discount, 0, 90), tierDisc: Array.isArray(x.tierDisc) && x.tierDisc.some((v) => !blank(v)) ? SELL_TIERS.map((_, i) => (blank(x.tierDisc[i]) ? null : num(x.tierDisc[i], 0, 90))) : null, terms: Math.floor(num(x.terms, 0, 365)), shipTo: addr(x.shipTo), notes: str(x.notes, 2000), active: x.active !== false, pending: false });
+    if ("reseller" in x) a.reseller = !!x.reseller;
     const sl = slugify(str(x.slug, 60) || a.company || a.name);
     if (sl !== a.slug) { a.slug = sl; if (!a.code) a.code = code(); }
   },
+  "cust.toggle"(b) { const c = S.custs.find((x) => x.id === b.id); if (c) c.active = !c.active; },
   "account.rotate"(b) { const a = acct(b.id); if (a) { a.token = tok(); a.code = code(); } },
   "account.del"(b) {
     if (S.orders.some((o) => o.accountId === b.id)) throw new E("This account has orders. Turn its link off instead of deleting it.");
@@ -325,14 +362,15 @@ const ACT = {
   "order.update"(b) {
     const o = order(b.id); if (!o) throw new E("Order not found.");
     const x = b.patch || {};
-    if (x.items) { if (o.poId) throw new E("This order is already on a purchase order. Remove it from the PO to change items."); o.items = buildItems(x.items, acct(o.accountId), true); ev(o, "Line items edited"); }
+    if (x.items) { if (o.poId) throw new E("This order is already on a purchase order. Remove it from the PO to change items."); o.items = buildItems(x.items, acct(o.accountId), true); ev(o, "Line items edited");
+      if (o.cust) { const c = S.custs.find((y) => y.id === o.cust.id), par = acct(o.accountId); o.items.forEach((it) => { const p = prod(it.pid); it.cu = it.cu0 = c && par && p ? custLadder(p, c, par)[tierAt(it.qty, SELL_TIERS)] : it.unit; }); } }
     if (x.shipTo) o.shipTo = addr(x.shipTo);
     ["notes", "internal", "adjustNote", "ref", "carrier", "tracking"].forEach((k) => { if (k in x) o[k] = str(x[k], 2000); });
     if ("shipping" in x) o.shipping = r2(num(x.shipping, 0, 1e6));
     if ("shipCost" in x) o.shipCost = r2(num(x.shipCost, 0, 1e6));
     if ("adjust" in x) o.adjust = r2(num(x.adjust, -1e6, 1e6));
     if ("terms" in x) o.terms = Math.floor(num(x.terms, 0, 365));
-    totals(o);
+    totals(o); if (o.cust) custTotals(o);
   },
   "order.status"(b) {
     const o = order(b.id); if (!o) throw new E("Order not found.");
@@ -471,20 +509,21 @@ function invAdmin() {
   const byPid = {}; Object.keys(map).forEach((pid) => { const its = map[pid].map((i) => INV.items[i]); byPid[pid] = { q: its.reduce((x, it) => x + it.qty, 0), lots: its.flatMap((it) => it.lots.map((l) => ({ code: l.code, exp: l.exp, qty: l.qty, d: it.desc }))) }; });
   return { at: INV.at, fetched: INV.fetched, err: INV.err, count: INV.items.length, byPid, extra: extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, desc: it.desc, qty: it.qty }; }) };
 }
-const adminState = (me) => ({ guideDefaults: GUIDE_DEFAULTS, me: me ? pubUser(me) : null, users: S.users.map(pubUser), inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
+const adminState = (me) => ({ custs: S.custs, guideDefaults: GUIDE_DEFAULTS, me: me ? pubUser(me) : null, users: S.users.map(pubUser), inv: invAdmin(), settings: S.settings, products: S.products, accounts: S.accounts, orders: S.orders, pos: S.pos, durable: DURABLE, publicUrl: PUBLIC_URL, tiers: SELL_TIERS, costTiers: COST_TIERS, pack: PACK, now: now() });
 function guideMerged() {
   const g = S.settings.guide || {};
   return { on: g.on !== false, cats: { ...GUIDE_DEFAULTS.cats, ...(g.cats || {}) }, fam: { ...GUIDE_DEFAULTS.fam, ...(g.fam || {}) }, capCat: GUIDE_DEFAULTS.capCat, pack: PACK };
 }
-function portalData(a) {
-  const c = S.settings.company, ix = invIndex();
+function portalData(a, cv) {
+  const c = S.settings.company, ix = invIndex(), cu = cv && cv.c, par = cv && cv.parent;
   return {
-    brand: { name: c.name, email: c.email, phone: c.phone, site: c.site }, tiers: TIERS, pack: PACK, note: S.settings.invoiceNote,
-    account: a ? { name: a.name, company: a.company, email: a.email, phone: a.phone, type: a.type, discount: !!(a.discount || (a.tierDisc || []).some((v) => v)), shipTo: a.shipTo } : null,
-    products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: sellLadder(p, a, S.settings), inv: invFor((ix.map[p.id] || []).map((i) => INV.items[i])) })),
+    brand: cv ? { name: par.company || par.name, email: par.email, phone: par.phone, site: "" } : { name: c.name, email: c.email, phone: c.phone, site: c.site }, tiers: TIERS, pack: PACK, note: S.settings.invoiceNote,
+    account: cv ? { name: cu.name, company: cu.company, email: cu.email, phone: cu.phone, type: "customer", discount: cu.disc > 0, shipTo: cu.shipTo } : a ? { name: a.name, company: a.company, email: a.email, phone: a.phone, type: a.type, discount: !!(a.discount || (a.tierDisc || []).some((v) => v)), shipTo: a.shipTo, reseller: !!a.reseller } : null,
+    partner: a && a.reseller ? partnerData(a) : null,
+    products: S.products.filter((p) => p.on).map((p) => ({ id: p.id, f: p.f, c: p.c, n: p.n, p: cv ? custLadder(p, cu, par) : sellLadder(p, a, S.settings), inv: invFor((ix.map[p.id] || []).map((i) => INV.items[i])) })),
     invAt: INV.at, invNote: S.settings.invNote, guide: guideMerged(),
     invExtra: ix.extra.map((i) => { const it = INV.items[i]; return { name: it.name, dose: it.dose, form: it.form, inv: invFor([it]) }; }),
-    orders: a ? S.orders.filter((o) => o.accountId === a.id).slice(0, 40).map((o) => ({ num: o.num, created: o.created, status: o.status, ts: o.ts, total: o.total, paid: o.paid, units: o.units, ref: o.ref, carrier: o.carrier, tracking: o.tracking, items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.unit, per: i.per, setup: i.setup, pkg: i.pkg, lots: i.lots })), sub: o.sub, setup: o.setup, shipping: o.shipping, adjust: o.adjust })) : [],
+    orders: cv ? S.orders.filter((o) => o.cust && o.cust.id === cu.id).slice(0, 40).map(custOrderView) : a ? S.orders.filter((o) => o.accountId === a.id).slice(0, 40).map((o) => ({ cust: o.cust ? o.cust.company || o.cust.name : null, num: o.num, created: o.created, status: o.status, ts: o.ts, total: o.total, paid: o.paid, units: o.units, ref: o.ref, carrier: o.carrier, tracking: o.tracking, items: o.items.map((i) => ({ n: i.n, f: i.f, qty: i.qty, unit: i.unit, per: i.per, setup: i.setup, pkg: i.pkg, lots: i.lots })), sub: o.sub, setup: o.setup, shipping: o.shipping, adjust: o.adjust })) : [],
   };
 }
 async function body(req) {
@@ -552,9 +591,55 @@ async function handle(req, srv) {
   }
   // --- public: order links ---
   let mm;
+  if ((mm = path.match(/^\/api\/p\/([\w-]{6,})\/(cust|review)$/)) && m === "POST") {
+    const a = S.accounts.find((x) => x.active && x.reseller && (x.token === mm[1] || (x.code && linkKey(x) === mm[1])));
+    if (!a) return json({ error: "This link can't manage customers." }, 404);
+    if (limited("pr" + ip, 120, 36e5)) return json({ error: "Too many changes. Try again later." }, 429);
+    const b = await body(req);
+    ACTOR = (a.company || a.name) + " (partner)";
+    try {
+      if (mm[2] === "cust") {
+        const x = b.cust || {};
+        let c = x.id && S.custs.find((y) => y.id === x.id && y.parentId === a.id);
+        if (x.id && !c) throw new E("Customer not found.");
+        if (!str(x.name) && !str(x.company)) throw new E("Enter the customer's name or company.");
+        if (!c) { if (S.custs.filter((y) => y.parentId === a.id).length >= 500) throw new E("Too many customer links."); c = { id: rid(), parentId: a.id, code: code(), created: now(), active: true }; S.custs.push(c); }
+        Object.assign(c, { name: str(x.name, 80), company: str(x.company, 120), email: str(x.email, 200).toLowerCase(), phone: str(x.phone, 40), disc: num(x.disc, 0, 90), shipTo: addr(x.shipTo) });
+        if ("active" in x) c.active = !!x.active;
+        if (!c.slug || x.rename) c.slug = slugify(c.company || c.name);
+      } else {
+        const o = S.orders.find((y) => y.id === b.id && y.accountId === a.id && y.cust);
+        if (!o) throw new E("Order not found.");
+        if (o.status !== "partner") throw new E("This order was already released.");
+        if (Array.isArray(b.lines)) b.lines.forEach((u) => { const it = o.items[Number(u.i)]; if (it && u.cu != null && u.cu !== "") it.cu = Math.max(it.unit, r2(num(u.cu, 0, 1e6))); });
+        if ("pnote" in b) o.pnote = str(b.pnote, 1000);
+        custTotals(o);
+        if (b.action === "release") { o.status = "new"; o.ts = { ...o.ts, new: now() }; ev(o, `Released by partner — customer total ${"$" + o.ctotal.toFixed(2)}`); hook(o, a); }
+        else if (b.action === "decline") { o.status = "cancelled"; ev(o, "Declined by partner"); }
+        else ev(o, "Customer pricing updated by partner");
+      }
+    } finally { ACTOR = null; }
+    save();
+    return json(portalData(a));
+  }
   if ((mm = path.match(/^\/api\/p\/([\w-]{6,})(\/order)?$/))) {
     const t = mm[1], pub = S.settings.publicLink && (t === "wholesale" || t === S.settings.publicToken);
     const a = pub ? null : S.accounts.find((x) => x.active && (x.token === t || (x.code && linkKey(x) === t)));
+    const cu = !pub && !a ? custByKey(t) : null, par = cu && custParent(cu);
+    if (cu && par) {
+      if (m === "GET" && !mm[2]) return json(portalData(null, { c: cu, parent: par }));
+      if (m === "POST" && mm[2]) {
+        if (limited("o" + ip, 12, 36e5)) return json({ error: "Too many orders from this connection. Please try again later." }, 429);
+        const b = await body(req);
+        if (b.hp) return json({ ok: true, num: "SO-0" });
+        const sh = addr(b.shipTo);
+        if (!sh.line1 || !sh.city) throw new E("Please enter a shipping address.");
+        buildItems(b.items, null, false);
+        const o = createCustOrder(cu, par, b);
+        save();
+        return json({ ok: true, num: o.num, total: o.ctotal, link: null });
+      }
+    }
     if (!pub && !a) {
       if (limited("g" + ip, 40, 36e5)) return json({ error: "Too many attempts. Please try again later." }, 429);
       return json({ error: "This order link is not active. Please contact " + S.settings.company.name + "." }, 404);

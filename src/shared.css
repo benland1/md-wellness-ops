@@ -66,3 +66,4 @@ th.right,td.right{text-align:right}
 .brand{display:flex;flex-direction:column;gap:5px}
 .brand b{font:400 21px/1 var(--serif);color:var(--bone);letter-spacing:-.03em}
 @media(max-width:760px){.g2,.g3,.g4{grid-template-columns:1fr}h1{font-size:27px}}
+.st-partner{color:var(--plat);border-color:#4a4d52;border-style:dashed}
