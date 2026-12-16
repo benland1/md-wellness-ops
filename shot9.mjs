@@ -1,0 +1,22 @@
+import { chromium } from "/opt/npm-tools/node_modules/playwright/index.mjs";
+const b=await chromium.launch(); const pg=await (await b.newContext({viewport:{width:1440,height:1000}})).newPage();
+const errs=[]; pg.on("pageerror",e=>errs.push(e.message)); const ok=(c,m)=>console.log((c?"PASS ":"FAIL ")+m);
+await pg.goto("http://localhost:3111/wholesale"); await pg.waitForSelector(".fam");
+const ids=await pg.$$eval("[data-qty]",e=>e.slice(0,3).map(x=>x.dataset.qty));
+for(const [i,id] of ids.entries()){ await pg.fill(`[data-qty="${id}"]`,String(5*(i+1))); await pg.keyboard.press("Tab"); await pg.waitForTimeout(150); }
+const id=ids[0], tot=async()=>pg.$eval("#cart",e=>e.innerText.match(/\$[\d,]+\.\d\d/g).pop());
+const t0=await tot();
+await pg.click(`[data-a="step"][data-id="${id}"][data-d="1"]`); await pg.waitForTimeout(150);
+ok(await pg.$eval(`#cq-${id}`,e=>e.value)==="6","+ raises to 6");
+ok(await pg.$eval(`[data-qty="${id}"]`,e=>e.value)==="6","main list shows 6 too");
+ok((await tot())!==t0,"total updates "+t0+" -> "+(await tot()));
+await pg.click(`[data-a="step"][data-id="${id}"][data-d="-1"]`); await pg.click(`[data-a="step"][data-id="${id}"][data-d="-1"]`); await pg.waitForTimeout(150);
+ok(await pg.$eval(`#cq-${id}`,e=>e.value)==="4","− lowers to 4");
+await pg.fill(`#cq-${id}`,"250"); await pg.keyboard.press("Enter"); await pg.waitForTimeout(200);
+ok(await pg.$eval(`[data-qty="${id}"]`,e=>e.value)==="250","typed 250 in sidebar applies");
+await pg.screenshot({path:"/tmp/cart.png",clip:{x:880,y:150,width:460,height:600}});
+await pg.fill(`#cq-${id}`,"1"); await pg.keyboard.press("Enter"); await pg.waitForTimeout(150);
+await pg.click(`[data-a="step"][data-id="${id}"][data-d="-1"]`); await pg.waitForTimeout(150);
+ok(!(await pg.$(`#cq-${id}`)),"− at 1 removes the line");
+await pg.setViewportSize({width:390,height:844}); await pg.waitForTimeout(200); await pg.evaluate(()=>document.querySelector("#cart").scrollIntoView()); await pg.screenshot({path:"/tmp/cartm.png"});
+console.log(errs.join("\n")||"no errors"); await b.close();
