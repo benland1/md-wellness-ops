@@ -19,7 +19,7 @@ const due = (o) => addDays(o.ts.confirmed || o.created, o.terms);
 const pDue = (p) => addDays(p.ts.sent || p.created, p.terms);
 const overdue = (o) => invoiced(o) && bal(o) > 0.005 && due(o) < today();
 const pOwed = (p) => !["draft", "cancelled"].includes(p.status);
-const needsPO = () => D.orders.filter((o) => o.status === "confirmed" && !o.poId);
+const needsPO = () => D.orders.filter((o) => o.status === "confirmed" && !o.poId && !o.hist);
 // Profit for one client order: revenue = order total; cost = manufacturer unit cost (actual PO cost once placed,
 // otherwise the catalog tier for the order quantity, projected past 500), your packaging cost, a share of PO freight, your shipping cost.
 function econ(o) {
@@ -138,12 +138,21 @@ const A = {
   acctRotate: (d) => confirm("Create a new link for this account? The old link stops working immediately.") && act("account.rotate", { id: d.id }, "New link created").then(() => { V.modal = null; render(); }),
   pubRotate: () => confirm("Create a new public link? The old one stops working.") && act("settings.rotatePublic", {}, "New public link created"),
   orderNew: (d) => { V.modal = { t: "order", accountId: d.id || "", lines: [] }; render(); },
-  olAdd: () => { const pid = val("ol-pid"), qty = Math.floor(Number(val("ol-qty")) || 0); if (!pid || qty < 1) return toast("Pick a product and quantity", true); V.modal.accountId = val("ol-acct"); V.modal.lines.push({ pid, qty, pkg: val("ol-pkg") }); render(); },
-  olDel: (d) => { V.modal.lines.splice(Number(d.i), 1); render(); },
+  olPast: (d) => { olKeep(); V.modal.past = !!d.v; render(); },
+  olAdd: () => { olKeep(); const pid = val("ol-pid"), qty = Math.floor(Number(val("ol-qty")) || 0); if (!pid || qty < 1) return toast("Pick a product and quantity", true); V.modal.accountId = val("ol-acct"); V.modal.lines.push({ pid, qty, pkg: val("ol-pkg") }); render(); },
+  olDel: (d) => { olKeep(); V.modal.lines.splice(Number(d.i), 1); render(); },
+  orderSaveMore: () => { V.modal.again = true; return A.orderSave(); },
   orderSave: async () => {
-    const m = V.modal, a = D.accounts.find((x) => x.id === val("ol-acct"));
+    olKeep(); const m = V.modal, a = D.accounts.find((x) => x.id === m.accountId);
     if (!a) return toast("Choose an account", true);
-    if (await act("order.create", { accountId: a.id, items: m.lines, notes: val("ol-notes"), ref: val("ol-ref"), shipTo: a.shipTo }, "Order created")) { V.modal = null; V.open = { t: "order", id: D.orders[0].id }; render(); }
+    if (m.past && !m.date) return toast("Enter the order date", true);
+    const past = m.past ? { date: m.date, status: m.status || "delivered", shipping: m.shipping, paid: m.paid || "full", paidAmount: m.paidAmount, paidDate: m.paidDate, carrier: m.carrier, tracking: m.tracking } : undefined;
+    const items = m.lines.map((l) => (m.past ? { pid: l.pid, qty: l.qty, pkg: l.pkg, unit: l.unit } : { pid: l.pid, qty: l.qty, pkg: l.pkg }));
+    if (await act("order.create", { accountId: a.id, items, notes: m.notes, ref: m.ref, shipTo: a.shipTo, past }, m.past ? "Past order saved" : "Order created")) {
+      const newest = D.orders.reduce((x, o) => (parseInt(o.num.slice(3)) > parseInt(x.num.slice(3)) ? o : x), D.orders[0]);
+      if (m.past && m.again) { V.modal = { t: "order", past: true, accountId: a.id, lines: [], status: m.status, paid: m.paid }; render(); }
+      else { V.modal = null; V.open = { t: "order", id: newest.id }; render(); }
+    }
   },
   prodEdit: (d) => { V.modal = { t: "prod", p: d.id ? JSON.parse(JSON.stringify(prod(d.id))) : { n: "", f: "10mL Vial", c: "", cost: [0, 0, 0], cx: [null, null, null], w: [0, 0, 0, 0, 0, 0, 0], on: true } }; render(); },
   prodSave: async () => {
@@ -456,16 +465,34 @@ function safetyHTML(a) {
   ${held ? h`<details class="heldlist"><summary>See the ${held} held price${held === 1 ? "" : "s"}</summary><table class="lines"><thead><tr><th>Product</th><th>Tier</th><th class="right">Discount would give</th><th class="right">Charged</th><th class="right">Cost</th></tr></thead><tbody>${rows.flatMap((r) => r.held.map(({ p, x }) => h`<tr><td>${p.n}<div class="faint sm">${p.f}</div></td><td class="nowrap">${int(r.t)}+</td><td class="right num bad">${money(x.want)}</td><td class="right num">${money(x.price)}</td><td class="right num dim">${money(x.cost)}${x.proj ? h` <span class="projtag">proj</span>` : ""}</td></tr>`)).slice(0, 120)}</tbody></table></details>` : ""}
   <p class="faint sm">"Max safe" is the largest discount on that tier that keeps every product above the floor, and the product that sets that limit. Tiers marked proj use your projected manufacturer cost.</p>`;
 }
+function pastBlock(m, total) {
+  const today = new Date().toISOString().slice(0, 10), paidAmt = m.paid === "full" ? total + (Number(m.shipping) || 0) : Number(m.paidAmount) || 0;
+  return h`<div class="pastbox"><div class="grid g3"><label class="f"><span>Order date</span><input id="ol-date" type="date" max="${today}" value="${m.date || ""}"></label>
+  <label class="f"><span>Where it ended up</span><select id="ol-status">${["delivered", "shipped", "received", "ordered", "confirmed"].map((s) => h`<option value="${s}" ${s === (m.status || "delivered") ? raw("selected") : ""}>${O_LABEL[s]}</option>`)}</select></label>
+  <label class="f"><span>Shipping charged</span><input id="ol-ship" class="num" type="number" step="0.01" min="0" value="${m.shipping || ""}" placeholder="0.00"></label></div>
+  <div class="grid g3"><label class="f"><span>Payment</span><select id="ol-paid" data-olre="1">${[["full", "Paid in full"], ["none", "Not paid yet"], ["part", "Partly paid"]].map(([v, l]) => h`<option value="${v}" ${v === (m.paid || "full") ? raw("selected") : ""}>${l}</option>`)}</select></label>
+  ${(m.paid || "full") !== "none" ? h`${(m.paid || "full") === "part" ? h`<label class="f"><span>Amount paid</span><input id="ol-pamt" class="num" type="number" step="0.01" min="0" value="${m.paidAmount || ""}"></label>` : h`<div class="f"><span>Amount paid</span><div class="num pastamt">${money(paidAmt)}</div></div>`}<label class="f"><span>Paid on (optional)</span><input id="ol-pdate" type="date" max="${today}" value="${m.paidDate || ""}"></label>` : ""}</div>
+  <div class="grid g2"><label class="f"><span>Carrier (optional)</span><input id="ol-carrier" value="${m.carrier || ""}"></label><label class="f"><span>Tracking # (optional)</span><input id="ol-track" value="${m.tracking || ""}"></label></div></div>`;
+}
+function olKeep() {
+  const m = V.modal; if (!m || m.t !== "order") return; const g = (id) => { const e = $("#" + id); return e ? e.value : undefined; };
+  const map = { accountId: "ol-acct", ref: "ol-ref", notes: "ol-notes", date: "ol-date", status: "ol-status", shipping: "ol-ship", paid: "ol-paid", paidAmount: "ol-pamt", paidDate: "ol-pdate", carrier: "ol-carrier", tracking: "ol-track" };
+  Object.entries(map).forEach(([k, id]) => { const v = g(id); if (v !== undefined) m[k] = v; });
+  document.querySelectorAll("[data-olu]").forEach((e) => (m.lines[+e.dataset.olu].unit = e.value));
+}
 function mOrder() {
   const m = V.modal, a = D.accounts.find((x) => x.id === m.accountId);
   let total = 0;
-  const rows = m.lines.map((l, i) => { const p = prod(l.pid), k = D.pack[l.pkg], ti = tierAt(l.qty, D.tiers), si = sellInfo(p, ti, discFor(a, ti), D.settings), unit = sellLadder(p, a, D.settings)[ti], setup = k.setup && !(k.waive && l.qty >= k.waive) ? k.setup : 0, t = (unit + k.per) * l.qty + setup; total += t; return h`<tr><td>${p.n}<div class="faint sm">${p.f} · ${k.name}${setup ? " · + " + money(setup) + " setup" : ""}${si.held ? h` · <span class="gold">held at ${D.settings.floor}% floor</span>` : ""}</div></td><td class="right num nowrap">${int(l.qty)} × ${money(unit + k.per)}</td><td class="right num">${money(t)}</td><td><button class="lnk faint" data-a="olDel" data-i="${i}">×</button></td></tr>`; });
-  return h`<div class="mh"><h2>New order</h2><button class="btn ghost sm" data-a="closeModal">✕</button></div>
-  <div class="stack"><div class="grid g2"><label class="f"><span>Account</span><select id="ol-acct"><option value="">Choose…</option>${D.accounts.map((x) => h`<option value="${x.id}" ${x.id === m.accountId ? raw("selected") : ""}>${aName(x)}${x.discount ? " (" + x.discount + "% off)" : ""}</option>`)}</select></label>${fld("ol-ref", "Client's PO / reference (optional)", "")}</div>
+  const rows = m.lines.map((l, i) => { const p = prod(l.pid), k = D.pack[l.pkg], ti = tierAt(l.qty, D.tiers), si = sellInfo(p, ti, discFor(a, ti), D.settings), list = sellLadder(p, a, D.settings)[ti], unit = m.past && l.unit != null && l.unit !== "" ? Number(l.unit) : list, setup = k.setup && !(k.waive && l.qty >= k.waive) ? k.setup : 0, t = (unit + k.per) * l.qty + setup; total += t; return h`<tr><td>${p.n}<div class="faint sm">${p.f} · ${k.name}${setup ? " · + " + money(setup) + " setup" : ""}${si.held && !m.past ? h` · <span class="gold">held at ${D.settings.floor}% floor</span>` : ""}</div></td><td class="right num nowrap">${m.past ? h`${int(l.qty)} × <input class="num qty olu" type="number" step="0.01" min="0" id="olu-${i}" data-olu="${i}" value="${unit.toFixed(2)}" title="Price per unit they actually paid">${k.per ? h` + ${money(k.per)}` : ""}` : h`${int(l.qty)} × ${money(unit + k.per)}`}</td><td class="right num">${money(t)}</td><td><button class="lnk faint" data-a="olDel" data-i="${i}">×</button></td></tr>`; });
+  return h`<div class="mh"><h2>${m.past ? "Add a past order" : "New order"}</h2><button class="btn ghost sm" data-a="closeModal">✕</button></div>
+  <div class="stack"><div class="seg pastseg"><button class="${m.past ? "" : "on"}" data-a="olPast" data-v="">New order</button><button class="${m.past ? "on" : ""}" data-a="olPast" data-v="1">Past order (already happened)</button></div>
+  ${m.past ? h`<p class="faint sm">For recording order history. It keeps the real date, status and payment, uses the prices you enter, and won't show up as needing a manufacturer PO.</p>` : ""}
+  <div class="grid g2"><label class="f"><span>Account</span><select id="ol-acct"><option value="">Choose…</option>${D.accounts.map((x) => h`<option value="${x.id}" ${x.id === m.accountId ? raw("selected") : ""}>${aName(x)}${x.discount ? " (" + x.discount + "% off)" : ""}</option>`)}</select></label>${fld("ol-ref", m.past ? "Original order # / reference (optional)" : "Client's PO / reference (optional)", m.ref || "")}</div>
   <div class="addline"><select id="ol-pid">${prodOptions()}</select><input id="ol-qty" class="num" type="number" min="1" placeholder="Qty"><select id="ol-pkg">${Object.keys(D.pack).map((k) => h`<option value="${k}">${D.pack[k].name}</option>`)}</select><button class="btn" data-a="olAdd">Add</button></div>
   ${rows.length ? h`<table class="lines"><tbody>${rows}</tbody></table><div class="tot"><div class="g"><span>Total</span><span class="num">${money(total)}</span></div></div>` : h`<p class="faint">Add products above. Prices follow the wholesale tier for each quantity, less this account's discount, never below your ${D.settings.floor}% margin floor.</p>`}
-  <label class="f"><span>Note</span><textarea id="ol-notes"></textarea></label></div>
-  <div class="mf"><span class="grow"></span><button class="btn" data-a="closeModal">Cancel</button><button class="btn pri" data-a="orderSave" ${rows.length ? "" : raw("disabled")}>Create order</button></div>`;
+  ${m.past ? pastBlock(m, total) : ""}
+  <label class="f"><span>Note</span><textarea id="ol-notes">${m.notes || ""}</textarea></label></div>
+  <div class="mf"><span class="grow"></span><button class="btn" data-a="closeModal">Cancel</button>${m.past ? h`<button class="btn" data-a="orderSaveMore" ${rows.length ? "" : raw("disabled")}>Save &amp; add another</button>` : ""}<button class="btn pri" data-a="orderSave" ${rows.length ? "" : raw("disabled")}>${m.past ? "Save past order" : "Create order"}</button></div>`;
 }
 function mProd() {
   const p = V.modal.p;
@@ -515,6 +542,7 @@ document.addEventListener("change", (e) => {
   else if (t.id === "po-disc") { V.poDisc = Math.min(100, Math.max(0, Number(t.value) || 0)); render(); }
   else if (t.id === "rp-tier" || t.id === "rp-disc") { /* applied with the button */ }
   else if (d.opatch) act("order.update", { id: V.open.id, patch: { [d.opatch]: t.value } }, "Saved");
+  else if (t.id === "ol-acct" || t.id === "ol-paid" || d.olu != null || t.id === "ol-ship" || t.id === "ol-pamt") { olKeep(); if (V.mdown) V.mpend = true; else render(); }
   else if (t.id === "po-shipsel") { const p = po(t.dataset.pid), o = poShipOpts(D.orders.filter((x) => x.poId === p.id)).find((x) => x.k === t.value); if (o) act("po.update", { id: p.id, patch: { shipTo: o.t } }, o.t.drop ? "Now drop-ships to the client" : "Now ships to you"); }
   else if (d.ppatch) act("po.update", { id: V.open.id, patch: { [d.ppatch]: t.value } }, "Saved");
   else if (d.pline) act("po.update", { id: V.open.id, patch: { lines: [{ pid: d.pline, [d.k]: t.value }] } }, "Saved");
@@ -567,3 +595,7 @@ setInterval(async () => {
   try { const n = await api("/api/state"), was = D.orders.length; const same = JSON.stringify([n.orders, n.pos, n.accounts]) === JSON.stringify([D.orders, D.pos, D.accounts]); D = n; if (!same) { render(); if (n.orders.length > was) toast("New order received"); } } catch (e) { if (e.status === 401) boot(); }
 }, 20000);
 boot();
+
+// A field's change fires on mousedown of the next click; re-rendering then would swallow that click (e.g. Save).
+document.addEventListener("mousedown", () => { V.mdown = true; }, true);
+document.addEventListener("mouseup", () => setTimeout(() => { V.mdown = false; if (V.mpend) { V.mpend = false; if (V.modal && V.modal.t === "order") render(); } }, 0), true);

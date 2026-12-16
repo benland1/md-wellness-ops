@@ -378,7 +378,31 @@ const ACT = {
     if (S.orders.some((o) => o.accountId === b.id)) throw new E("This account has orders. Turn its link off instead of deleting it.");
     S.accounts = S.accounts.filter((a) => a.id !== b.id);
   },
-  "order.create"(b) { const a = acct(b.accountId); if (!a) throw new E("Choose an account."); createOrder(a, b, "manual", true); },
+  "order.create"(b) {
+    const a = acct(b.accountId); if (!a) throw new E("Choose an account.");
+    const x = b.past;
+    if (x && typeof x === "object") {
+      const d = str(x.date, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) throw new E("Enter the date the order was placed.");
+      if (d > now().slice(0, 10)) throw new E("A past order's date can't be in the future.");
+      const st = O_FLOW.includes(x.status) && x.status !== "new" ? x.status : "delivered";
+    }
+    const o = createOrder(a, b, "manual", true);
+    if (x && typeof x === "object") {
+      const d = str(x.date, 10), st = O_FLOW.includes(x.status) && x.status !== "new" ? x.status : "delivered", at = d + "T12:00:00.000Z";
+      o.created = at; o.status = st; o.hist = true; o.ts = {};
+      O_FLOW.slice(0, O_FLOW.indexOf(st) + 1).forEach((k) => (o.ts[k] = at));
+      if (x.carrier || x.tracking) { o.carrier = str(x.carrier, 40); o.tracking = str(x.tracking, 80); }
+      o.shipping = r2(num(x.shipping, 0, 1e6));
+      totals(o);
+      o.ev = [{ t: now(), m: `Entered as a past order (placed ${d}, ${st})`, ...(ACTOR ? { by: ACTOR } : {}) }];
+      const paid = x.paid === "full" ? o.total : x.paid === "part" ? r2(num(x.paidAmount, 0, o.total)) : 0;
+      if (paid > 0) addPay(o, { amount: paid, date: str(x.paidDate, 10) || d, method: str(x.method, 30) || "Recorded" });
+      totals(o);
+      S.orders.sort((p, q) => String(q.created).localeCompare(String(p.created)));
+    }
+    return { id: o.id };
+  },
   "order.update"(b) {
     const o = order(b.id); if (!o) throw new E("Order not found.");
     const x = b.patch || {};

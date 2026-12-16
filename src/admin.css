@@ -158,3 +158,9 @@ tr.off td{opacity:.45}
 .custban{margin-top:16px;padding:12px 14px;border:1px dashed var(--line2);border-radius:var(--r);background:var(--s1)}.custban b{color:var(--bone);font-weight:500;margin-right:4px}.custban .eyebrow{display:block;margin-bottom:4px}
 .custlist{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;display:grid;gap:6px;background:var(--bg)}
 .warnline{color:var(--orange);margin:6px 0 10px}
+.pastseg{display:inline-flex;border:1px solid var(--line2);border-radius:999px;padding:3px;gap:3px;align-self:flex-start}
+.pastseg button{background:transparent;border:0;color:var(--dim);padding:7px 14px;border-radius:999px;cursor:pointer;font:inherit;font-size:13px}
+.pastseg button.on{background:var(--gold);color:#17130D}
+.pastbox{border:1px dashed var(--line2);border-radius:var(--r);padding:14px;display:grid;gap:10px;background:var(--bg)}
+.pastamt{padding:10px 0;color:var(--bone)}
+.olu{width:86px;display:inline-block}
