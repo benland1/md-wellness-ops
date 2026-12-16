@@ -46,7 +46,7 @@ let S;
 function seed() {
   const cat = JSON.parse(new TextDecoder().decode(gunzip(ASSETS.catalog)));
   return {
-    v: 8, auth: null, users: [], sessions: {}, custs: [], ctr: { so: 1000, po: 2000 },
+    v: 9, auth: null, users: [], sessions: {}, custs: [], ctr: { so: 1000, po: 2000 },
     settings: {
       company: { name: "MD Wellness", email: "support@mdwellness.com", phone: "", line1: "2278 Froude St", line2: "", city: "San Diego", state: "CA", zip: "92107", country: "USA", site: "mdwellness.com" },
       mfr: { name: "", contact: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", zip: "", country: "", terms: 30, notes: "All products supplied unlabeled / bulk. Certificate of Analysis (COA) required for each lot. Temperature-controlled shipping required." },
@@ -105,6 +105,16 @@ function migrate() {
   if (S.v < 8) {
     S.custs = S.custs || [];
     S.v = 8; save(); console.log("Migrated data to v8 (partner customer links)");
+  }
+  if (S.v < 9) {
+    let n = 0;
+    S.pos.forEach((p) => {
+      if (p.shipTo && "drop" in p.shipTo) return;
+      const os = S.orders.filter((o) => o.poId === p.id), isUs = !p.shipTo || addrKey(p.shipTo) === addrKey(S.settings.company);
+      if (p.status === "draft" && isUs) { p.shipTo = defaultShipTo(os, p.lines.reduce((t, l) => t + (l.extra || 0), 0)); if (p.shipTo.drop) { n++; (p.ev = p.ev || []).push({ t: new Date().toISOString(), m: `Ship-to set to ${p.shipTo.name || "client"} (drop-ship)` }); } }
+      else p.shipTo = { ...(p.shipTo || S.settings.company), drop: !isUs };
+    });
+    S.v = 9; save(); console.log("Migrated data to v9 (PO ship-to, " + n + " draft PO" + (n === 1 ? "" : "s") + " set to drop-ship)");
   }
 }
 let lastBackup = "";
@@ -268,6 +278,14 @@ function priceLines(p) {
   p.lines.forEach((l) => { const pr = prod(l.pid); if (!pr) return; const c = poCost(pr, l.qty, p.tier, p.discount, S.settings); l.base = c.base; l.unit = c.unit; l.proj = c.proj; l.ci = c.ci; });
   poTotals(p);
 }
+function addrKey(a) { return a ? [a.line1, a.line2, a.city, a.state, a.zip].map((x) => String(x || "").trim().toLowerCase()).join("|") : ""; }
+function shipOf(o) { const a = S.accounts.find((x) => x.id === o.accountId) || {}; return { name: o.shipTo?.name || a.company || a.name || "", line1: o.shipTo?.line1 || "", line2: o.shipTo?.line2 || "", city: o.shipTo?.city || "", state: o.shipTo?.state || "", zip: o.shipTo?.zip || "", country: o.shipTo?.country || "", attn: o.cust ? o.cust.name || "" : a.company ? a.name || "" : "", phone: o.shipTo?.phone || (o.cust ? o.cust.phone : a.phone) || "" }; }
+// One destination across the PO's orders → drop-ship there. Mixed destinations or extra stock → ship to us.
+function defaultShipTo(os, extraUnits) {
+  const keys = new Set(os.map((o) => addrKey(o.shipTo)).filter((k) => k.replace(/\|/g, "")));
+  if (os.length && keys.size === 1 && !extraUnits && os.every((o) => addrKey(o.shipTo).replace(/\|/g, ""))) return { ...shipOf(os[0]), drop: true };
+  return { ...S.settings.company, drop: false };
+}
 function createPO(body) {
   const ids = Array.isArray(body.orderIds) ? body.orderIds : [];
   const os = ids.map(order).filter((o) => o && !o.poId && o.status !== "cancelled");
@@ -286,9 +304,11 @@ function createPO(body) {
       return { pid, n: pr.n, f: pr.f, need: need[pid], extra: x, qty, unit: 0, lot: "", exp: "" };
     }).filter((l) => l.qty > 0),
     notes: str(body.notes, 2000) || S.settings.mfr.notes, shipping: 0, pay: [], expected: "", carrier: "", tracking: "",
-    terms: S.settings.mfr.terms, shipTo: { ...S.settings.company }, ev: [], ack: null,
+    terms: S.settings.mfr.terms, shipTo: null, ev: [], ack: null,
   };
+  p.shipTo = defaultShipTo(os, p.lines.reduce((t, l) => t + l.extra, 0));
   priceLines(p);
+  ev(p, p.shipTo.drop ? `Ships direct to ${p.shipTo.name || "client"}` : `Ships to ${S.settings.company.name}`);
   ev(p, `Priced at ${tierName(tier)}${disc ? " less " + disc + "%" : ""}`);
   ev(p, `Purchase order created from ${os.length} client order${os.length === 1 ? "" : "s"}`);
   os.forEach((o) => { o.poId = p.id; ev(o, `Added to manufacturer ${p.num}`); });
@@ -390,6 +410,11 @@ const ACT = {
     ["notes", "expected", "carrier", "tracking"].forEach((k) => { if (k in x) p[k] = str(x[k], 2000); });
     if ("shipping" in x) p.shipping = r2(num(x.shipping, 0, 1e6));
     if ("terms" in x) p.terms = Math.floor(num(x.terms, 0, 365));
+    if (x.shipTo && typeof x.shipTo === "object") {
+      const t = x.shipTo, f = (k, n) => str(t[k], n || 120);
+      p.shipTo = { name: f("name"), attn: f("attn"), line1: f("line1"), line2: f("line2"), city: f("city", 80), state: f("state", 40), zip: f("zip", 20), country: f("country", 60), phone: f("phone", 40), drop: !!t.drop };
+      ev(p, `Ship-to changed to ${p.shipTo.name || p.shipTo.line1 || "—"}${p.shipTo.city ? ", " + p.shipTo.city : ""}`);
+    }
     if (Array.isArray(x.lines)) x.lines.forEach((u) => {
       const l = p.lines.find((y) => y.pid === u.pid); if (!l) return;
       if ("lot" in u) { l.lot = str(u.lot, 60); const fl = findLot(l.pid, l.lot); if (fl && !("exp" in u) && !l.exp) l.exp = expToDate(fl.exp); }

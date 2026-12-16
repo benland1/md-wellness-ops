@@ -1,0 +1,13 @@
+import { chromium } from "/opt/npm-tools/node_modules/playwright/index.mjs";
+const b=await chromium.launch(); const a=await (await b.newContext({viewport:{width:1440,height:1000}})).newPage();
+const errs=[]; a.on("pageerror",e=>errs.push(e.message));
+await a.goto("http://localhost:3111/admin"); await a.fill('input[type="password"]',"longpassword1"); await a.keyboard.press("Enter"); await a.waitForTimeout(800);
+await a.click('[data-a="nav"][data-v="purchasing"] >> nth=0'); await a.waitForTimeout(400);
+await a.screenshot({path:'/tmp/purch.png'}); await a.click(':text("PO-2003")'); await a.waitForTimeout(500);
+await a.evaluate(()=>document.querySelector("#po-shipsel").scrollIntoView({block:"center"})); await a.screenshot({path:"/tmp/po_drawer.png"});
+await a.click('[data-a="doc"][data-kind="po"]'); await a.waitForTimeout(500); await a.screenshot({path:"/tmp/po_doc.png"});
+await a.keyboard.press("Escape"); await a.waitForTimeout(200);
+await a.selectOption("#po-shipsel",{index:0}); await a.waitForTimeout(500);
+const t=await a.$eval("#po-shipsel",e=>e.selectedOptions[0].textContent); console.log("after switching:",t);
+await a.click('[data-a="shipEdit"]'); await a.waitForTimeout(200); await a.evaluate(()=>document.querySelector("#pst-line1").scrollIntoView({block:"center"})); await a.screenshot({path:"/tmp/po_edit.png"});
+console.log(errs.join("\n")||"no errors"); await b.close();

@@ -157,3 +157,4 @@ tr.off td{opacity:.45}
 @media(max-width:900px){.gfam{grid-template-columns:1fr;gap:6px}}
 .custban{margin-top:16px;padding:12px 14px;border:1px dashed var(--line2);border-radius:var(--r);background:var(--s1)}.custban b{color:var(--bone);font-weight:500;margin-right:4px}.custban .eyebrow{display:block;margin-bottom:4px}
 .custlist{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;display:grid;gap:6px;background:var(--bg)}
+.warnline{color:var(--orange);margin:6px 0 10px}
