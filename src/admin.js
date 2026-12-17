@@ -259,6 +259,15 @@ A.gReset = (d) => { const t = $(`[data-gmap="${d.map}"][data-gk="${CSS.escape(d.
 A.custToggle = (d) => act("cust.toggle", { id: d.id }, "Customer link updated").then(() => { if (V.modal && V.modal.t === "acct") { V.modal.a = JSON.parse(JSON.stringify(D.accounts.find((x) => x.id === V.modal.a.id))); render(); } });
 A.shipEdit = (d) => { V.shipEdit = d.id || null; render(); };
 A.shipSave = (d) => { const p = po(d.id), v = (k) => ($("#pst-" + k) || {}).value || "", base = p.shipTo || {}; const t = { name: v("name"), attn: v("attn"), line1: v("line1"), line2: v("line2"), city: v("city"), state: v("state"), zip: v("zip"), country: base.country || "", phone: v("phone") }; t.drop = [t.line1, t.city, t.zip].join("|").toLowerCase() !== [D.settings.company.line1, D.settings.company.city, D.settings.company.zip].join("|").toLowerCase(); act("po.update", { id: d.id, patch: { shipTo: t } }, "Ship-to saved").then(() => { V.shipEdit = null; render(); }); };
+A.elOpen = (d) => { const o = order(d.id); V.modal = { t: "edit", id: o.id, lines: o.items.map((i) => ({ pid: i.pid, qty: i.qty, pkg: i.pkg, unit: i.unit, auto: false })) }; render(); };
+A.elAdd = () => { const m = V.modal; m.reason = ($("#el-reason") || {}).value || m.reason; const p = D.products.find((x) => x.on); m.lines.push({ pid: p.id, qty: 1, pkg: "unlabeled", unit: 0, auto: true }); render(); setTimeout(() => { const e = $("#el-p-" + (m.lines.length - 1)); if (e) e.focus(); }, 0); };
+A.elDel = (d) => { const m = V.modal; m.reason = ($("#el-reason") || {}).value || m.reason; m.lines.splice(+d.i, 1); render(); };
+A.elSave = async () => {
+  const m = V.modal, o = order(m.id), a = acct(o.accountId), reason = ($("#el-reason") || {}).value || "";
+  const items = m.lines.map((l) => ({ pid: l.pid, qty: Math.max(1, Math.floor(Number(l.qty) || 1)), pkg: l.pkg, unit: l.auto ? elPrice(l, a) : Number(l.unit) || 0 }));
+  const merged = []; items.forEach((it) => { const w = merged.find((x) => x.pid === it.pid && x.pkg === it.pkg); if (w) w.qty += it.qty; else merged.push(it); });
+  if (await act("order.update", { id: o.id, patch: { items: merged, reason } }, "Order updated" + (o.poId ? " · " + po(o.poId).num + " updated" : ""))) { V.modal = null; render(); }
+};
 A.invSync = async () => { toast("Syncing inventory…"); try { D = await api("/api/inv/sync", {}); render(); toast(D.inv.err ? "Sync failed: " + D.inv.err : "Inventory synced · " + D.inv.count + " items", !!D.inv.err); } catch (e) { toast(e.message, true); } };
 A.invAdd = (d) => { const x = D.inv.extra[Number(d.i)], f = /vial/i.test(x.form) ? "10mL Vial" : /cap/i.test(x.form) ? "Capsule Bottle" : "15mL Nasal Spray"; V.modal = { t: "prod", p: { n: x.name.replace(/\//g, " / ") + " – " + x.dose.replace(/\//g, " / "), f, c: "", cost: [0, 0, 0], cx: [null, null, null], w: [0, 0, 0, 0, 0, 0, 0], on: true } }; render(); };
 A.poTier = (d) => { V.poTier = d.v === "auto" ? "auto" : Number(d.v); render(); };
@@ -392,7 +401,7 @@ function dOrder(o) {
   return h`<div class="dh"><div><div class="eyebrow">${o.source === "link" ? "Via order link" : "Entered manually"} · ${dty(o.created)}${o.ref ? " · Client PO " + o.ref : ""}</div><h2><span class="mono">${o.num}</span> · ${aName(a)}</h2></div><div class="row">${pill(o.status, O_LABEL[o.status])}<button class="btn ghost sm" data-a="close" aria-label="Close">✕</button></div></div>
   ${o.status === "cancelled" ? "" : steps(O_FLOW, O_LABEL, o.status, o.ts)}${next}
   ${o.cust ? h`<div class="custban"><div><span class="eyebrow">Partner customer order</span><b>${custLabel(o)}</b> <span class="faint">via ${aName(a)}</span><p class="faint sm">Billed to ${aName(a)} at their price · ships to the customer · packing slip shows ${aName(a)}. Customer pays ${aName(a)} ${money(o.ctotal || 0)}${o.pnote ? " · Partner note: " + o.pnote : ""}</p></div></div>` : ""}
-  <div class="blk"><div class="row between"><h3>Items</h3><span class="faint sm">${int(o.units)} units</span></div><table class="lines"><tbody>${o.items.map((it) => h`<tr><td>${it.n}<div class="faint sm">${it.f} · ${D.pack[it.pkg].name}${it.lots.length ? h` · <span class="gold mono">Lot ${it.lots.map((l) => l.lot).join(", ")}</span>` : ""}</div></td><td class="right num nowrap">${int(it.qty)} × ${money(it.unit + it.per)}</td><td class="right num">${money((it.unit + it.per) * it.qty)}</td></tr>`)}</tbody></table>
+  <div class="blk"><div class="row between"><h3>Items</h3><span class="row"><span class="faint sm">${int(o.units)} units</span>${o.status !== "cancelled" && !(o.poId && po(o.poId) && po(o.poId).status === "received") ? h`<button class="btn sm" data-a="elOpen" data-id="${o.id}">Edit items</button>` : ""}</span></div><table class="lines"><tbody>${o.items.map((it) => h`<tr><td>${it.n}<div class="faint sm">${it.f} · ${D.pack[it.pkg].name}${it.lots.length ? h` · <span class="gold mono">Lot ${it.lots.map((l) => l.lot).join(", ")}</span>` : ""}</div></td><td class="right num nowrap">${int(it.qty)} × ${money(it.unit + it.per)}</td><td class="right num">${money((it.unit + it.per) * it.qty)}</td></tr>`)}</tbody></table>
   <div class="tot"><div><span>Products</span><span class="num">${money(o.sub)}</span></div>${o.setup ? h`<div><span>Packaging setup fees</span><span class="num">${money(o.setup)}</span></div>` : ""}<div><span>Shipping charged</span><input class="num qty" type="number" step="0.01" min="0" data-opatch="shipping" value="${o.shipping || ""}" placeholder="0.00"></div><div><span>Adjustment (+/−)</span><input class="num qty" type="number" step="0.01" data-opatch="adjust" value="${o.adjust || ""}" placeholder="0.00"></div><div class="g"><span>Total</span><span class="num">${money(o.total)}</span></div></div></div>
   ${profitBlock(o)}
   ${payBlock(o, "order")}
@@ -482,6 +491,37 @@ function olKeep() {
   document.querySelectorAll("[data-olu]").forEach((e) => (m.lines[+e.dataset.olu].unit = e.value));
   document.querySelectorAll("[data-olc]").forEach((e) => (m.lines[+e.dataset.olc].cost = e.value));
 }
+// ---------- edit items on an existing order ----------
+const elPrice = (l, a) => { const p = prod(l.pid); return p ? sellLadder(p, a, D.settings)[tierAt(Math.max(1, l.qty), D.tiers)] : 0; };
+function mEdit() {
+  const m = V.modal, o = order(m.id), a = acct(o.accountId), p = o.poId && po(o.poId);
+  const opts = D.products.filter((x) => x.on || m.lines.some((l) => l.pid === x.id) || o.items.some((i) => i.pid === x.id)).slice().sort((x, y) => (x.n + x.f).localeCompare(y.n + y.f));
+  let total = 0;
+  const rows = m.lines.map((l, i) => {
+    const k = D.pack[l.pkg] || { per: 0, setup: 0, name: l.pkg }, unit = l.auto ? elPrice(l, a) : Number(l.unit) || 0, setup = k.setup && !(k.waive && l.qty >= k.waive) ? k.setup : 0, t = (unit + k.per) * (Number(l.qty) || 0) + setup;
+    total += t; const orig = o.items.find((x) => x.pid === l.pid && x.pkg === l.pkg), changed = !orig || orig.qty !== Number(l.qty) || Math.abs(orig.unit - unit) > 0.004;
+    return h`<div class="erow ${changed ? "chg" : ""}">
+      <select id="el-p-${i}" data-ei="${i}" data-ek="pid">${opts.map((x) => h`<option value="${x.id}" ${x.id === l.pid ? raw("selected") : ""}>${x.n} · ${x.f}${x.on ? "" : " (hidden)"}</option>`)}</select>
+      <input id="el-q-${i}" class="num" type="number" min="1" data-ei="${i}" data-ek="qty" value="${l.qty}" aria-label="Quantity">
+      <select id="el-k-${i}" data-ei="${i}" data-ek="pkg">${Object.keys(D.pack).map((kk) => h`<option value="${kk}" ${kk === l.pkg ? raw("selected") : ""}>${D.pack[kk].name}</option>`)}</select>
+      <label class="eprice"><span class="faint sm">$</span><input id="el-u-${i}" class="num" type="number" step="0.01" min="0" data-ei="${i}" data-ek="unit" value="${unit.toFixed(2)}" aria-label="Unit price"></label>
+      <span class="num right">${money(t)}</span>
+      <button class="btn ghost sm" data-a="elDel" data-i="${i}" aria-label="Remove line">✕</button>
+      <div class="emeta faint sm">${!orig ? h`<span class="gold">New line</span>` : changed ? h`<span class="gold">Was ${int(orig.qty)} × ${money(orig.unit)}</span>` : "Unchanged"}${l.auto ? " · price from " + aName(a) + "'s pricing" : " · price set by hand"}${k.per ? " · + " + money(k.per) + "/unit packaging" : ""}${setup ? " · + " + money(setup) + " setup" : ""}</div></div>`;
+  });
+  const removed = o.items.filter((x) => !m.lines.some((l) => l.pid === x.pid && l.pkg === x.pkg));
+  return h`<div class="mh"><h2>Edit items · ${o.num}</h2><button class="btn ghost sm" data-a="closeModal">✕</button></div>
+  <div class="stack">
+  <p class="dim sm">Swap a SKU, change quantities or prices, add or remove lines. ${p ? h`<b>${p.num}</b> to the manufacturer updates to match${p.status !== "draft" ? h` — it was already sent, so the manufacturer's link will show it as revised and ask them to acknowledge again` : ""}.` : ""}${["shipped", "delivered"].includes(o.status) ? " This order has already shipped — only change it to match what was actually sent." : ""}</p>
+  <div class="ehead faint sm"><span>Product</span><span>Qty</span><span>Packaging</span><span>Unit price</span><span class="right">Line</span><span></span></div>
+  <div class="elist">${rows}</div>
+  ${removed.length ? h`<p class="faint sm">Removing: ${removed.map((x) => x.n + " · " + x.f + " ×" + x.qty).join(", ")}</p>` : ""}
+  <div class="row between wrap"><button class="btn sm" data-a="elAdd">+ Add a line</button><span class="faint sm">Product not listed? Add it under <a href="#" data-a="nav" data-v="catalog">Catalog</a> first (it can stay hidden from clients).</span></div>
+  <div class="row between etot"><span class="dim">Products total</span><span class="num"><span class="faint">${money(o.sub)} →</span> <b>${money(total)}</b></span></div>
+  <label class="f"><span>Reason (optional — saved in the order history)</span><input id="el-reason" value="${m.reason || ""}" placeholder="e.g. Manufacturer out of Tesamorelin 10mg, switched to 20mg"></label>
+  </div>
+  <div class="mf"><span class="grow"></span><button class="btn" data-a="closeModal">Cancel</button><button class="btn pri" data-a="elSave" ${m.lines.length ? "" : raw("disabled")}>Save changes</button></div>`;
+}
 function mOrder() {
   const m = V.modal, a = D.accounts.find((x) => x.id === m.accountId);
   let total = 0;
@@ -527,7 +567,7 @@ function render() {
   const sy = $("#drawer .dbody")?.scrollTop;
   $("#app").innerHTML = h`<aside class="side"><div class="brand"><b>MD Wellness</b><span class="eyebrow">Operations</span></div><nav class="nav">${NAV.map(([k, l]) => h`<button class="${V.view === k ? "on" : ""}" data-a="nav" data-v="${k}">${svg(k)}<span>${l}</span>${badge[k] ? h`<i class="num">${badge[k]}</i>` : ""}</button>`)}</nav><div class="sidefoot faint sm">${D.me ? h`<div class="who"><b>${D.me.name || D.me.email}</b><span>${D.me.role === "owner" ? "Owner" : "Admin"}${D.users.length > 1 ? " · team of " + D.users.length : ""}</span></div>` : ""}${D.settings.company.site}</div></aside><main class="main">${(views[V.view] || vOverview)()}</main>
   <div id="drawer" class="${V.open ? "show" : ""}">${V.open ? h`<div class="scrim" data-a="close"></div><div class="dbody">${V.open.t === "order" ? (order(V.open.id) ? dOrder(order(V.open.id)) : "") : po(V.open.id) ? dPO(po(V.open.id)) : ""}</div>` : ""}</div>
-  <div id="modal" class="${V.modal ? "show" : ""} ${V.modal?.t === "doc" ? "docm" : ""}">${V.modal ? h`<div class="scrim" data-a="closeModal"></div><div class="mbody">${{ acct: mAcct, order: mOrder, prod: mProd, doc: mDoc }[V.modal.t]()}</div>` : ""}</div>`.s;
+  <div id="modal" class="${V.modal ? "show" : ""} ${V.modal?.t === "doc" ? "docm" : ""}">${V.modal ? h`<div class="scrim" data-a="closeModal"></div><div class="mbody">${{ acct: mAcct, order: mOrder, edit: mEdit, prod: mProd, doc: mDoc }[V.modal.t]()}</div>` : ""}</div>`.s;
   if (sy) { const b = $("#drawer .dbody"); if (b) b.scrollTop = sy; }
   if (fid) { const e = document.getElementById(fid); if (e) { e.focus(); try { e.setSelectionRange(sel, sel); } catch {} } }
 }
@@ -544,6 +584,9 @@ document.addEventListener("change", (e) => {
   else if (t.id === "po-disc") { V.poDisc = Math.min(100, Math.max(0, Number(t.value) || 0)); render(); }
   else if (t.id === "rp-tier" || t.id === "rp-disc") { /* applied with the button */ }
   else if (d.opatch) act("order.update", { id: V.open.id, patch: { [d.opatch]: t.value } }, "Saved");
+  else if (d.ei != null && V.modal && V.modal.t === "edit") { const m = V.modal, l = m.lines[+d.ei]; m.reason = ($("#el-reason") || {}).value || m.reason;
+    if (d.ek === "unit") { l.unit = t.value; l.auto = false; } else { if (d.ek === "qty") l.qty = Math.max(1, Math.floor(Number(t.value) || 1)); else l[d.ek] = t.value; l.auto = true; }
+    if (V.mdown) V.mpend = true; else render(); }
   else if (t.id === "ol-acct" || t.id === "ol-paid" || d.olu != null || d.olc != null || t.id === "ol-ship" || t.id === "ol-pamt") { olKeep(); if (V.mdown) V.mpend = true; else render(); }
   else if (t.id === "po-shipsel") { const p = po(t.dataset.pid), o = poShipOpts(D.orders.filter((x) => x.poId === p.id)).find((x) => x.k === t.value); if (o) act("po.update", { id: p.id, patch: { shipTo: o.t } }, o.t.drop ? "Now drop-ships to the client" : "Now ships to you"); }
   else if (d.ppatch) act("po.update", { id: V.open.id, patch: { [d.ppatch]: t.value } }, "Saved");
@@ -600,4 +643,4 @@ boot();
 
 // A field's change fires on mousedown of the next click; re-rendering then would swallow that click (e.g. Save).
 document.addEventListener("mousedown", () => { V.mdown = true; }, true);
-document.addEventListener("mouseup", () => setTimeout(() => { V.mdown = false; if (V.mpend) { V.mpend = false; if (V.modal && V.modal.t === "order") render(); } }, 0), true);
+document.addEventListener("mouseup", () => setTimeout(() => { V.mdown = false; if (V.mpend) { V.mpend = false; if (V.modal && (V.modal.t === "order" || V.modal.t === "edit")) render(); } }, 0), true);

@@ -268,6 +268,24 @@ function setPoStatus(p, status) {
     linked.forEach((o) => { if (["new", "confirmed", "ordered"].includes(o.status)) setOrderStatus(o, "received", `Goods received from manufacturer (${p.num})`); });
   }
 }
+const itemLabel = (i) => `${i.n} (${i.f})`;
+function itemDiff(a, b) {
+  const k = (i) => i.pid + "|" + i.pkg, out = [], A = new Map(a.map((i) => [k(i), i])), B = new Map(b.map((i) => [k(i), i]));
+  A.forEach((i, key) => { if (!B.has(key)) out.push("removed " + itemLabel(i) + " ×" + i.qty); });
+  B.forEach((i, key) => { const w = A.get(key); if (!w) out.push("added " + itemLabel(i) + " ×" + i.qty); else { if (w.qty !== i.qty) out.push(`${i.n} ${w.qty}→${i.qty}`); if (Math.abs(w.unit - i.unit) > 0.004) out.push(`${i.n} price ${w.unit.toFixed(2)}→${i.unit.toFixed(2)}`); } });
+  return out.join("; ") || "no changes";
+}
+// Rebuild a PO's lines from its linked orders, keeping extra stock, lots and expiry per product.
+function syncPO(p, why) {
+  const need = {};
+  S.orders.filter((o) => o.poId === p.id && o.status !== "cancelled").forEach((o) => o.items.forEach((i) => { need[i.pid] = (need[i.pid] || 0) + i.qty; }));
+  const old = p.lines, pids = [...new Set([...old.filter((l) => l.extra > 0).map((l) => l.pid), ...Object.keys(need)])];
+  p.lines = pids.map((pid) => { const was = old.find((l) => l.pid === pid) || {}, pr = prod(pid), ex = was.extra || 0, q = (need[pid] || 0) + ex;
+    return { ...was, pid, n: pr ? pr.n : was.n, f: pr ? pr.f : was.f, need: need[pid] || 0, extra: ex, qty: q, unit: was.unit || 0, lot: was.lot || "", exp: was.exp || "" }; }).filter((l) => l.qty > 0);
+  priceLines(p); syncLots(p);
+  if (p.status !== "draft") { p.changed = now(); p.ack = null; }
+  ev(p, why + (p.status !== "draft" ? " — already sent: confirm the change with the manufacturer" : ""));
+}
 function syncLots(p) {
   S.orders.filter((o) => o.poId === p.id).forEach((o) => o.items.forEach((it) => {
     const l = p.lines.find((x) => x.pid === it.pid);
@@ -408,8 +426,18 @@ const ACT = {
   "order.update"(b) {
     const o = order(b.id); if (!o) throw new E("Order not found.");
     const x = b.patch || {};
-    if (x.items) { if (o.poId) throw new E("This order is already on a purchase order. Remove it from the PO to change items."); o.items = buildItems(x.items, acct(o.accountId), true); ev(o, "Line items edited");
-      if (o.cust) { const c = S.custs.find((y) => y.id === o.cust.id), par = acct(o.accountId); o.items.forEach((it) => { const p = prod(it.pid); it.cu = it.cu0 = c && par && p ? custLadder(p, c, par)[tierAt(it.qty, SELL_TIERS)] : it.unit; }); } }
+    if (x.items) {
+      if (o.status === "cancelled") throw new E("This order is cancelled.");
+      const p = o.poId && po(o.poId);
+      if (p && p.status === "received") throw new E(`${p.num} has already been received, so its items can't change. Record the difference with an adjustment instead.`);
+      const old = o.items, items = buildItems(x.items, acct(o.accountId), true);
+      if (!items.length) throw new E("An order needs at least one item. Cancel it instead.");
+      items.forEach((it) => { const was = old.find((y) => y.pid === it.pid && y.pkg === it.pkg) || old.find((y) => y.pid === it.pid); if (was) { it.lots = was.lots || []; if (was.cost != null && it.cost == null) it.cost = was.cost; if (o.cust && was.qty === it.qty) { it.cu = was.cu; it.cu0 = was.cu0; } } });
+      o.items = items;
+      if (o.cust) { const c = S.custs.find((y) => y.id === o.cust.id), par = acct(o.accountId); o.items.forEach((it) => { if (it.cu != null) { it.cu = Math.max(it.cu, it.unit); return; } const pr = prod(it.pid); it.cu = it.cu0 = c && par && pr ? custLadder(pr, c, par)[tierAt(it.qty, SELL_TIERS)] : it.unit; }); }
+      ev(o, "Items changed: " + itemDiff(old, o.items) + (x.reason ? " — " + str(x.reason, 200) : ""));
+      if (p && p.status !== "cancelled") syncPO(p, `${o.num} items changed: ${itemDiff(old, o.items)}`);
+    }
     if (x.shipTo) o.shipTo = addr(x.shipTo);
     ["notes", "internal", "adjustNote", "ref", "carrier", "tracking"].forEach((k) => { if (k in x) o[k] = str(x[k], 2000); });
     if ("shipping" in x) o.shipping = r2(num(x.shipping, 0, 1e6));
@@ -721,7 +749,7 @@ async function handle(req, srv) {
   if ((mm = path.match(/^\/api\/m\/([\w-]{6,})$/))) {
     const p = S.pos.find((x) => (x.token === mm[1] || (x.code && poKey(x) === mm[1])) && x.status !== "draft" && x.status !== "cancelled");
     if (!p) { if (limited("g" + ip, 40, 36e5)) return json({ error: "Too many attempts." }, 429); return json({ error: "This purchase order link is not active." }, 404); }
-    const view = () => ({ brand: S.settings.company, mfr: S.settings.mfr, po: { num: p.num, status: p.status, ts: p.ts, created: p.created, lines: p.lines, sub: p.sub, shipping: p.shipping, total: p.total, notes: p.notes, expected: p.expected, carrier: p.carrier, tracking: p.tracking, shipTo: p.shipTo, terms: p.terms, ack: p.ack, discount: p.discount }, lots: Object.fromEntries(p.lines.map((l) => [l.pid, invAdmin().byPid[l.pid]?.lots.filter((x) => x.qty > 0).map((x) => x.code) || []])) });
+    const view = () => ({ brand: S.settings.company, mfr: S.settings.mfr, po: { num: p.num, status: p.status, ts: p.ts, created: p.created, changed: p.changed || null, lines: p.lines, sub: p.sub, shipping: p.shipping, total: p.total, notes: p.notes, expected: p.expected, carrier: p.carrier, tracking: p.tracking, shipTo: p.shipTo, terms: p.terms, ack: p.ack, discount: p.discount }, lots: Object.fromEntries(p.lines.map((l) => [l.pid, invAdmin().byPid[l.pid]?.lots.filter((x) => x.qty > 0).map((x) => x.code) || []])) });
     if (m === "GET") return json(view());
     if (m === "POST") {
       if (limited("m" + ip, 40, 36e5)) return json({ error: "Too many updates. Try again later." }, 429);
