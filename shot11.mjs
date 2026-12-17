@@ -12,7 +12,7 @@ const pid=await a.$eval("#ol-pid",e=>e.options[1].value); await a.selectOption("
 ok(await a.$eval("#ol-ref",e=>e.value)==="Invoice 1042" && await a.$eval("#ol-date",e=>e.value)==="2026-09-14","fields kept after adding a line");
 await a.fill("#olu-0","19.50"); await a.keyboard.press("Tab"); await a.waitForTimeout(200);
 await a.selectOption("#ol-paid","part"); await a.waitForTimeout(200); await a.fill("#ol-pamt","200"); await a.keyboard.press("Tab"); await a.waitForTimeout(200); await a.fill("#ol-ship","15"); await a.keyboard.press("Tab"); await a.waitForTimeout(200);
-await a.screenshot({path:"/tmp/past_form.png"});
+await a.fill("#olc-0","12.00"); await a.keyboard.press("Tab"); await a.waitForTimeout(200); await a.screenshot({path:"/tmp/past_form.png"});
 await a.click('[data-a="orderSaveMore"]'); await a.waitForTimeout(600);
 ok(await a.$("#ol-date") && (await a.$eval("#ol-date",e=>e.value))==="","save & add another keeps form open, clears it");
 await a.fill("#ol-date","2026-11-02"); await a.selectOption("#ol-pid",pid); await a.fill("#ol-qty","10"); await a.click('[data-a="olAdd"]'); await a.waitForTimeout(200);

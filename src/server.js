@@ -211,7 +211,9 @@ function buildItems(raw, a, allowOverride) {
     seen.add(p.id + pkg);
     const k = PACK[pkg];
     const unit = allowOverride && r.unit != null && r.unit !== "" ? r2(num(r.unit)) : priceFor(p, qty, a);
-    return { pid: p.id, n: p.n, f: p.f, qty, unit, pkg, per: k.per, setup: k.setup && !(k.waive && qty >= k.waive) ? k.setup : 0, lots: [] };
+    const it = { pid: p.id, n: p.n, f: p.f, qty, unit, pkg, per: k.per, setup: k.setup && !(k.waive && qty >= k.waive) ? k.setup : 0, lots: [] };
+    if (allowOverride && r.cost != null && r.cost !== "" && Number.isFinite(Number(r.cost))) it.cost = r2(num(r.cost, 0, 1e6));
+    return it;
   });
 }
 function totals(o) {

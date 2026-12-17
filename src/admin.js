@@ -28,7 +28,8 @@ function econ(o) {
   const lines = o.items.map((i) => {
     const l = p && p.lines.find((x) => x.pid === i.pid), pr = prod(i.pid);
     let unit = 0, src = "No cost on file";
-    if (l) { unit = l.unit; src = p.num + (placed ? "" : " draft"); if (l.proj) { proj = true; src += " · projected"; } }
+    if (i.cost != null && !l) { unit = i.cost; src = "Recorded cost"; }
+    else if (l) { unit = l.unit; src = p.num + (placed ? "" : " draft"); if (l.proj) { proj = true; src += " · projected"; } }
     else if (pr) { const e = poCost(pr, i.qty, D.settings.poTier, D.settings.poDisc, D.settings); unit = e.unit; src = "Est. " + pricedAs(D.settings.poTier === "auto" ? "auto" : e.ci, D.settings.poDisc) + (e.proj ? " · projected" : ""); if (e.proj) proj = true; }
     const k = pc[i.pkg] || { per: 0, setup: 0 }, pk = k.per * i.qty + (k.setup || 0);
     const rev = (i.unit + i.per) * i.qty + i.setup, cost = unit * i.qty + pk;
@@ -37,7 +38,7 @@ function econ(o) {
   });
   const tu = p ? p.lines.reduce((x, l) => x + l.qty, 0) : 0, freight = tu ? ((p.shipping || 0) * o.units) / tu : 0;
   const cost = mfg + pack + freight + (o.shipCost || 0), profit = o.total - cost;
-  return { lines, mfg, pack, freight, ship: o.shipCost || 0, cost, profit, margin: o.total ? profit / o.total : 0, est: !placed, proj };
+  return { lines, mfg, pack, freight, ship: o.shipCost || 0, cost, profit, margin: o.total ? profit / o.total : 0, est: !placed && !o.items.every((i) => i.cost != null), proj };
 }
 const TIER_OPTS = () => [["auto", "By quantity"], ...D.costTiers.map((t, i) => [String(i), int(t) + "+" + (i >= 3 ? " (proj)" : "")])];
 const tierText = (t) => (t === "auto" || t == null ? "quantity tiers" : int(D.costTiers[t]) + "+");
@@ -147,7 +148,7 @@ const A = {
     if (!a) return toast("Choose an account", true);
     if (m.past && !m.date) return toast("Enter the order date", true);
     const past = m.past ? { date: m.date, status: m.status || "delivered", shipping: m.shipping, paid: m.paid || "full", paidAmount: m.paidAmount, paidDate: m.paidDate, carrier: m.carrier, tracking: m.tracking } : undefined;
-    const items = m.lines.map((l) => (m.past ? { pid: l.pid, qty: l.qty, pkg: l.pkg, unit: l.unit } : { pid: l.pid, qty: l.qty, pkg: l.pkg }));
+    const items = m.lines.map((l) => (m.past ? { pid: l.pid, qty: l.qty, pkg: l.pkg, unit: l.unit, cost: l.cost != null && l.cost !== "" ? l.cost : poCost(prod(l.pid), l.qty, D.settings.poTier, D.settings.poDisc, D.settings).unit } : { pid: l.pid, qty: l.qty, pkg: l.pkg }));
     if (await act("order.create", { accountId: a.id, items, notes: m.notes, ref: m.ref, shipTo: a.shipTo, past }, m.past ? "Past order saved" : "Order created")) {
       const newest = D.orders.reduce((x, o) => (parseInt(o.num.slice(3)) > parseInt(x.num.slice(3)) ? o : x), D.orders[0]);
       if (m.past && m.again) { V.modal = { t: "order", past: true, accountId: a.id, lines: [], status: m.status, paid: m.paid }; render(); }
@@ -479,11 +480,12 @@ function olKeep() {
   const map = { accountId: "ol-acct", ref: "ol-ref", notes: "ol-notes", date: "ol-date", status: "ol-status", shipping: "ol-ship", paid: "ol-paid", paidAmount: "ol-pamt", paidDate: "ol-pdate", carrier: "ol-carrier", tracking: "ol-track" };
   Object.entries(map).forEach(([k, id]) => { const v = g(id); if (v !== undefined) m[k] = v; });
   document.querySelectorAll("[data-olu]").forEach((e) => (m.lines[+e.dataset.olu].unit = e.value));
+  document.querySelectorAll("[data-olc]").forEach((e) => (m.lines[+e.dataset.olc].cost = e.value));
 }
 function mOrder() {
   const m = V.modal, a = D.accounts.find((x) => x.id === m.accountId);
   let total = 0;
-  const rows = m.lines.map((l, i) => { const p = prod(l.pid), k = D.pack[l.pkg], ti = tierAt(l.qty, D.tiers), si = sellInfo(p, ti, discFor(a, ti), D.settings), list = sellLadder(p, a, D.settings)[ti], unit = m.past && l.unit != null && l.unit !== "" ? Number(l.unit) : list, setup = k.setup && !(k.waive && l.qty >= k.waive) ? k.setup : 0, t = (unit + k.per) * l.qty + setup; total += t; return h`<tr><td>${p.n}<div class="faint sm">${p.f} · ${k.name}${setup ? " · + " + money(setup) + " setup" : ""}${si.held && !m.past ? h` · <span class="gold">held at ${D.settings.floor}% floor</span>` : ""}</div></td><td class="right num nowrap">${m.past ? h`${int(l.qty)} × <input class="num qty olu" type="number" step="0.01" min="0" id="olu-${i}" data-olu="${i}" value="${unit.toFixed(2)}" title="Price per unit they actually paid">${k.per ? h` + ${money(k.per)}` : ""}` : h`${int(l.qty)} × ${money(unit + k.per)}`}</td><td class="right num">${money(t)}</td><td><button class="lnk faint" data-a="olDel" data-i="${i}">×</button></td></tr>`; });
+  const rows = m.lines.map((l, i) => { const p = prod(l.pid), k = D.pack[l.pkg], ti = tierAt(l.qty, D.tiers), si = sellInfo(p, ti, discFor(a, ti), D.settings), list = sellLadder(p, a, D.settings)[ti], unit = m.past && l.unit != null && l.unit !== "" ? Number(l.unit) : list, setup = k.setup && !(k.waive && l.qty >= k.waive) ? k.setup : 0, t = (unit + k.per) * l.qty + setup; total += t; return h`<tr><td>${p.n}<div class="faint sm">${p.f} · ${k.name}${setup ? " · + " + money(setup) + " setup" : ""}${si.held && !m.past ? h` · <span class="gold">held at ${D.settings.floor}% floor</span>` : ""}</div></td><td class="right num nowrap">${m.past ? h`${int(l.qty)} × <input class="num qty olu" type="number" step="0.01" min="0" id="olu-${i}" data-olu="${i}" value="${unit.toFixed(2)}" title="Price per unit they actually paid">${k.per ? h` + ${money(k.per)}` : ""}<div class="faint sm olcost">our cost <input class="num qty olu" type="number" step="0.01" min="0" id="olc-${i}" data-olc="${i}" value="${(l.cost != null && l.cost !== "" ? Number(l.cost) : poCost(p, l.qty, D.settings.poTier, D.settings.poDisc, D.settings).unit).toFixed(2)}" title="What you paid the manufacturer per unit"> · margin <span class="${unit - (l.cost != null && l.cost !== "" ? Number(l.cost) : poCost(p, l.qty, D.settings.poTier, D.settings.poDisc, D.settings).unit) < 0 ? "bad" : "gold"}">${money((unit - (l.cost != null && l.cost !== "" ? Number(l.cost) : poCost(p, l.qty, D.settings.poTier, D.settings.poDisc, D.settings).unit)) * l.qty)}</span></div>` : h`${int(l.qty)} × ${money(unit + k.per)}`}</td><td class="right num">${money(t)}</td><td><button class="lnk faint" data-a="olDel" data-i="${i}">×</button></td></tr>`; });
   return h`<div class="mh"><h2>${m.past ? "Add a past order" : "New order"}</h2><button class="btn ghost sm" data-a="closeModal">✕</button></div>
   <div class="stack"><div class="seg pastseg"><button class="${m.past ? "" : "on"}" data-a="olPast" data-v="">New order</button><button class="${m.past ? "on" : ""}" data-a="olPast" data-v="1">Past order (already happened)</button></div>
   ${m.past ? h`<p class="faint sm">For recording order history. It keeps the real date, status and payment, uses the prices you enter, and won't show up as needing a manufacturer PO.</p>` : ""}
@@ -542,7 +544,7 @@ document.addEventListener("change", (e) => {
   else if (t.id === "po-disc") { V.poDisc = Math.min(100, Math.max(0, Number(t.value) || 0)); render(); }
   else if (t.id === "rp-tier" || t.id === "rp-disc") { /* applied with the button */ }
   else if (d.opatch) act("order.update", { id: V.open.id, patch: { [d.opatch]: t.value } }, "Saved");
-  else if (t.id === "ol-acct" || t.id === "ol-paid" || d.olu != null || t.id === "ol-ship" || t.id === "ol-pamt") { olKeep(); if (V.mdown) V.mpend = true; else render(); }
+  else if (t.id === "ol-acct" || t.id === "ol-paid" || d.olu != null || d.olc != null || t.id === "ol-ship" || t.id === "ol-pamt") { olKeep(); if (V.mdown) V.mpend = true; else render(); }
   else if (t.id === "po-shipsel") { const p = po(t.dataset.pid), o = poShipOpts(D.orders.filter((x) => x.poId === p.id)).find((x) => x.k === t.value); if (o) act("po.update", { id: p.id, patch: { shipTo: o.t } }, o.t.drop ? "Now drop-ships to the client" : "Now ships to you"); }
   else if (d.ppatch) act("po.update", { id: V.open.id, patch: { [d.ppatch]: t.value } }, "Saved");
   else if (d.pline) act("po.update", { id: V.open.id, patch: { lines: [{ pid: d.pline, [d.k]: t.value }] } }, "Saved");
